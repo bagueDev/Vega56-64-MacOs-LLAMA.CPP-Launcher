@@ -1,0 +1,9 @@
+{
+  "llama_server": "~/llama.cpp/build/bin/llama-server",
+  "llama_cpp_dir": "~/llama.cpp",
+  "models_dir": ["~/AI_Models", "/Volumes/DeineSSD/AI_Models"],
+  "egpu_alive": "./egpu-alive",
+  "server_host": "127.0.0.1",
+  "launcher_port": 9999,
+  "server_port": 8080
+}

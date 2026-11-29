@@ -97,6 +97,33 @@ Die Anzahl der **GPU Layers** bestimmt, wie viel vom Modell auf der GPU läuft:
 
 ---
 
+## 🆕 Community Launcher – macOS Intel Edition (Beta)
+
+`bagueDEV_Launcher.py` ist der Mac-Port des **bagueDev Community Launchers** aus [V.I.N.CENT](https://github.com/bagueDev/V.I.N.CENT) – mit allen neuen Funktionen, angepasst an Intel-Macs mit AMD-eGPU:
+
+| Funktion | |
+|---|---|
+| Router-Modus (`--models-dir`, `modelfile.ini`) | ✅ |
+| Speculative Decoding (MTP, Draft, N-Gram) | ✅ |
+| CPU-MoE, Reasoning-Format, Sampling-Presets | ✅ |
+| Template-Fixes für Qwen, Gemma, GPT-OSS | ✅ |
+| Ordner-Browser (mit `/Volumes` für externe SSDs) | ✅ |
+| **eGPU:** `egpu-alive` starten/stoppen, Warnung wenn es nicht läuft | ✅ Mac-spezifisch |
+| **GPU-Erkennung:** Vega → `--device Vulkan0`, sonst CPU-Modus | ✅ Mac-spezifisch |
+| **Sensoren:** GPU-Temp, Lüfter, Power, VRAM, Last der eGPU (über `ioreg`) | ✅ Mac-spezifisch |
+| MCP-Server V.I.N.C.E.N.T. | ⏳ folgt |
+
+```bash
+cp config.example.json config.json   # optional – ohne config.json gelten Standardpfade
+python3 bagueDEV_Launcher.py         # → http://localhost:9999
+```
+
+Der llama-server lauscht standardmäßig nur auf `127.0.0.1`. Für Zugriff aus dem LAN `"server_host": "0.0.0.0"` in `config.json` setzen – llama-server hat dann aber **keinen Passwortschutz**.
+
+Der bisherige Launcher `AMD-VegaLLM.py` funktioniert weiterhin.
+
+---
+
 ## Quick Start
 
 ### 1. Voraussetzungen

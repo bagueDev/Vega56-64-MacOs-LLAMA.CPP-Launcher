@@ -11,12 +11,15 @@ import base64
 import http.server
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
 import threading
+import time
 import urllib.request
 import webbrowser
+from collections import deque
 from pathlib import Path
 
 # ── Konfiguration aus config.json ────────────────────────────
@@ -24,10 +27,14 @@ LAUNCHER_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(LAUNCHER_DIR, "config.json")
 
 def _load_config():
+    # macOS-Intel-Defaults: llama.cpp in ~/llama.cpp, egpu-alive liegt im Projektordner
+    home = os.path.expanduser("~")
     defaults = {
-        "llama_server": os.path.join(LAUNCHER_DIR, "llama-server"),
-        "llama_cpp_dir": os.path.join(LAUNCHER_DIR, "llama.cpp"),
-        "models_dir": os.path.join(LAUNCHER_DIR, "models"),
+        "llama_server": os.path.join(home, "llama.cpp", "build", "bin", "llama-server"),
+        "llama_cpp_dir": os.path.join(home, "llama.cpp"),
+        "models_dir": os.path.join(home, "AI_Models"),
+        "egpu_alive": os.path.join(LAUNCHER_DIR, "egpu-alive"),
+        "server_host": "127.0.0.1",
         "launcher_port": 9999,
         "server_port": 8080,
     }
@@ -36,19 +43,20 @@ def _load_config():
             cfg = json.load(f)
             defaults.update(cfg)
     except FileNotFoundError:
-        print(f"❌ config.json nicht gefunden unter: {CONFIG_PATH}")
-        print("   ℹ️  Kopiere config.example.json nach config.json und passe die Pfade an.")
-        sys.exit(1)
-    except:
-        pass
+        print(f"ℹ️  Keine config.json gefunden – nutze Standardpfade ({CONFIG_PATH}).")
+        print("   Zum Anpassen: config.example.json nach config.json kopieren.")
+    except Exception as e:
+        print(f"⚠️  config.json fehlerhaft, nutze Standardpfade: {e}")
     return defaults
 
 _cfg = _load_config()
-LLAMA_CPP_DIR = _cfg["llama_cpp_dir"]
-VERSION = "1.9.0"
-LLAMA_SERVER = _cfg["llama_server"]
+LLAMA_CPP_DIR = os.path.expanduser(_cfg["llama_cpp_dir"])
+VERSION = "1.9.0-mac.1"
+LLAMA_SERVER = os.path.expanduser(_cfg["llama_server"])
 _raw_models = _cfg["models_dir"]
-DEFAULT_MODELS = _raw_models if isinstance(_raw_models, list) else [_raw_models]
+DEFAULT_MODELS = [os.path.expanduser(d) for d in (_raw_models if isinstance(_raw_models, list) else [_raw_models])]
+EGPU_ALIVE_BIN = os.path.join(LAUNCHER_DIR, os.path.expanduser(_cfg["egpu_alive"]))  # relativ = zum Launcher-Ordner
+SERVER_HOST = _cfg["server_host"]
 LAUNCHER_PORT = _cfg["launcher_port"]
 SERVER_PORT = _cfg["server_port"]
 ALLOWED_ORIGINS = {
@@ -76,6 +84,134 @@ def _cors_headers(handler):
         handler.send_header("Vary", "Origin")
 
 server_process = None
+egpu_process = None
+proc_lock = threading.Lock()
+# Server-Log: ein Reader-Thread leert stderr laufend (sonst blockiert llama-server,
+# sobald der Pipe-Puffer voll ist); /api/status liefert die neuen Zeilen aus.
+log_buffer = deque(maxlen=500)
+log_pending = deque(maxlen=200)
+
+
+def _drain_stderr(proc):
+    try:
+        for raw in iter(proc.stderr.readline, b""):
+            line = raw.decode(errors="replace").rstrip()
+            if line:
+                log_buffer.append(line)
+                log_pending.append(line)
+    except Exception:
+        pass
+
+
+def _stop_process(proc, timeout=5):
+    """Beendet einen Prozess sauber, nach Timeout hart (keine Zombies)."""
+    if proc and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+# ── macOS: AMD-eGPU erkennen und auslesen ─────────────────────
+def _ioreg_accelerators():
+    """IOAccelerator-Einträge (Klasse + PerformanceStatistics) aus ioreg."""
+    try:
+        out = subprocess.run(["ioreg", "-r", "-d", "1", "-c", "IOAccelerator"],
+                             capture_output=True, text=True, timeout=5).stdout
+    except Exception:
+        return []
+    entries = []
+    for block in out.split("+-o ")[1:]:
+        cls = re.search(r'"IOClass" = "([^"]+)"', block)
+        stats = {}
+        m = re.search(r'"PerformanceStatistics" = \{(.*?)\}', block, re.S)
+        if m:
+            for k, v in re.findall(r'"([^"]+)"=(-?\d+)', m.group(1)):
+                stats[k] = int(v)
+        entries.append({"class": cls.group(1) if cls else "", "stats": stats})
+    return entries
+
+
+def _amd_accelerator():
+    for e in _ioreg_accelerators():
+        c = e["class"].lower()
+        if "amd" in c or "radeon" in c or "vega" in c:
+            return e
+    return None
+
+
+_gpu_cache = {"t": 0.0, "val": False}
+
+
+def has_amd_gpu(max_age=15):
+    """Wie _detect_amd_gpu, aber gecacht (system_profiler braucht mehrere Sekunden)."""
+    now = time.monotonic()
+    if now - _gpu_cache["t"] > max_age:
+        _gpu_cache["val"] = _detect_amd_gpu()
+        _gpu_cache["t"] = now
+    return _gpu_cache["val"]
+
+
+def _detect_amd_gpu():
+    """True, wenn eine AMD/Radeon-GPU (z. B. Vega 56/64 als eGPU) erkannt wird."""
+    if sys.platform != "darwin":
+        for vendor_file in Path("/sys/class/drm").glob("card*/device/vendor"):
+            try:
+                if vendor_file.read_text().strip().lower() == "0x1002":
+                    return True
+            except OSError:
+                continue
+        return False
+    if _amd_accelerator():
+        return True
+    try:
+        out = subprocess.run(["system_profiler", "SPDisplaysDataType"],
+                             capture_output=True, text=True, timeout=8).stdout
+        return "AMD" in out or "Radeon" in out
+    except Exception:
+        return False
+
+
+def _first(stats, *keys):
+    for k in keys:
+        if k in stats:
+            return stats[k]
+    return None
+
+
+def mac_sensors():
+    """GPU-Werte der AMD-eGPU aus ioreg; welche Felder es gibt, hängt vom Treiber ab."""
+    data = {"ok": True, "gpu": None, "cpu_load": None}
+    try:
+        load1 = os.getloadavg()[0]
+        data["cpu_load"] = round(load1 / (os.cpu_count() or 1) * 100)
+    except OSError:
+        pass
+    acc = _amd_accelerator()
+    if not acc:
+        return data
+    s = acc["stats"]
+    used = _first(s, "vramUsedBytes", "inUseVidMemoryBytes")
+    free = _first(s, "vramFreeBytes")
+    data["gpu"] = {
+        "backend": "amd-mac",
+        "name": acc["class"],
+        "temp": _first(s, "Temperature(C)"),
+        "fan": _first(s, "Fan Speed(RPM)"),
+        "fan_pct": _first(s, "Fan Speed(%)"),
+        "power": _first(s, "Total Power(W)"),
+        "util": _first(s, "GPU Activity(%)", "Device Utilization %"),
+        "vram_used": round(used / 1048576) if used is not None else None,
+        "vram_total": round((used + free) / 1048576) if used is not None and free is not None else None,
+    }
+    return data
+
+
+def egpu_running():
+    return egpu_process is not None and egpu_process.poll() is None
+
 # Verzeichnisliste: Basis aus config.json (models_dir als String oder Liste),
 # UI-Zugaben (/api/dirs/add) gelten nur für die laufende Sitzung
 models_dirs = []
@@ -241,6 +377,16 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   .browse-empty{padding:14px;font-size:0.72rem;color:var(--muted);}
   .browse-foot{padding:10px 14px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:8px;}
 
+  .egpu-panel{display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--bg);
+              border:1px solid var(--border);border-radius:7px;}
+  .egpu-label{font-size:0.75rem;flex:1;color:var(--muted);}
+  .egpu-label.running{color:var(--green);}
+  .egpu-gpu{font-size:0.65rem;color:var(--muted);margin-top:8px;}
+  .egpu-gpu.ok{color:var(--green);}
+  .egpu-warn{font-size:0.68rem;color:var(--accent);margin-top:8px;display:none;}
+  .btn-egpu{padding:6px 14px;font-size:0.72rem;border-radius:5px;}
+  .btn-egpu.start{background:var(--green);color:#000;}
+  .btn-egpu.stop{background:transparent;color:var(--muted);border:1px solid var(--border);}
   .model-list{display:flex;flex-direction:column;gap:6px;max-height:260px;overflow-y:auto;
               scrollbar-width:thin;scrollbar-color:var(--border) transparent;}
   .model-item{display:flex;align-items:center;gap:10px;padding:10px 12px;
@@ -316,9 +462,22 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
 <div style="display:flex;align-items:flex-start;gap:16px;width:100%;max-width:640px;">
   <div style="flex:1;">
     <h1>bagueDev Community Launcher</h1>
-    <div class="sub">llama.cpp · Vulkan · Nvidia CUDA · 🐧 Linux Edition</div>
+    <div class="sub">llama.cpp · Vulkan/MoltenVK · AMD Vega eGPU ·  macOS Intel Edition</div>
   </div>
   <button class="btn-about" onclick="showAbout()" title="About">ℹ</button>
+</div>
+
+<!-- eGPU -->
+<div class="card">
+  <div class="section-title">eGPU</div>
+  <div class="egpu-panel">
+    <div class="dot" id="egpuDot"></div>
+    <div class="egpu-label" id="egpuLabel">Prüfe...</div>
+    <button class="btn-egpu stop" id="btnEgpuStop" onclick="stopEgpu()" style="display:none">■ Stop</button>
+    <button class="btn-egpu start" id="btnEgpuStart" onclick="startEgpu()">▶ egpu-alive starten</button>
+  </div>
+  <div class="egpu-gpu" id="egpuGpu">GPU wird gesucht...</div>
+  <div class="egpu-warn" id="egpuWarn">⚠ egpu-alive läuft nicht – die eGPU kann während der Inference getrennt werden.</div>
 </div>
 
 <!-- VERZEICHNISSE -->
@@ -404,7 +563,7 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
       <input class="opt-input" id="maxTokens" value="2048" type="number" step="512">
     </div>
     <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;">
-      <input type="checkbox" id="flashAttn" checked style="width:16px;height:16px;cursor:pointer;">
+      <input type="checkbox" id="flashAttn" style="width:16px;height:16px;cursor:pointer;">
       <span style="font-size:0.7rem;color:var(--muted);">Flash Attn</span>
     </div>
     <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;">
@@ -778,7 +937,7 @@ function updatePreview() {
   const batch = document.getElementById('batchSize').value;
   const ubatch = document.getElementById('ubatchSize').value;
   const mt = document.getElementById('maxTokens').value;
-  const fa = document.getElementById('flashAttn').checked ? ' --flash-attn 1' : '';
+  const fa = document.getElementById('flashAttn').checked ? ' --flash-attn on' : '';
   const mcp = document.getElementById('mcpProxy').checked ? ' --webui-mcp-proxy' : '';
   const reasoning = ' --reasoning-format ' + document.getElementById('reasoning').value;
   const ct = document.querySelector('input[name="chatTemplate"]:checked');
@@ -805,14 +964,14 @@ function updatePreview() {
     cmdStr = '<span>llama-server</span> --models-dir ' + modelsDir +
       ' --models-max ' + modelsMax +
       (modelsPreset ? ' --models-preset ' + modelsPreset : '') +
-      ' -ngl ' + ngl +
+      (gpuAvailable ? ' -ngl ' + ngl + ' --device Vulkan0' : ' -ngl 0') +
       ' --ctx-size ' + ctx + ' --threads ' + threads + ' --port ' + port +
       ' --cache-type-k ' + cacheTypeK + ' --cache-type-v ' + cacheTypeV +
       ' --batch-size ' + batch + ' --ubatch-size ' + ubatch +
       ' --n-predict ' + mt + fa + mcp + moeFlags + getSamplingFlags() + reasoning;
   } else {
     cmdStr = '<span>llama-server</span> -m ' + selectedModel.name +
-      ' -ngl ' + ngl +
+      (gpuAvailable ? ' -ngl ' + ngl + ' --device Vulkan0' : ' -ngl 0') +
       ' --ctx-size ' + ctx + ' --threads ' + threads + ' --port ' + port +
       ' --cache-type-k ' + cacheTypeK + ' --cache-type-v ' + cacheTypeV +
       ' --batch-size ' + batch + ' --ubatch-size ' + ubatch +
@@ -958,7 +1117,7 @@ async function startServer() {
 }
 
 async function stopServer() {
-  await fetch('/api/stop', {method:'POST'});
+  await fetch('/api/stop', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
   clearInterval(pollInterval);
   setStatus('stopped', 'Server gestoppt');
   addLog('Server gestoppt.');
@@ -974,11 +1133,11 @@ function pollStatus() {
     try {
       const r = await fetch('/api/status');
       const d = await r.json();
+      if (d.log_line) addLog(d.log_line);
       if (d.running) {
         setStatus('running', 'Laeuft · Port ' + d.port + ' · ' + d.model);
-        if (d.log_line) addLog(d.log_line);
       } else {
-        setStatus('stopped', 'Server gestoppt');
+        setStatus('stopped', 'Server beendet – siehe Log');
         clearInterval(pollInterval);
         document.getElementById('btnStart').disabled = !(selectedModel || document.getElementById('routerMode').checked);
         document.getElementById('btnStop').disabled = true;
@@ -1002,6 +1161,41 @@ function addLog(line) {
   log.textContent += '\n' + line;
   log.scrollTop = log.scrollHeight;
 }
+
+// ── eGPU ─────────────────────────────────────────────────────
+let gpuAvailable = false;
+async function pollEgpu() {
+  try {
+    const r = await fetch('/api/egpu/status');
+    const d = await r.json();
+    const was = gpuAvailable;
+    gpuAvailable = !!d.amd_gpu;
+    document.getElementById('egpuDot').className = 'dot' + (d.running ? ' running' : '');
+    const label = document.getElementById('egpuLabel');
+    label.className = 'egpu-label' + (d.running ? ' running' : '');
+    label.textContent = d.running ? 'egpu-alive läuft' : (d.binary ? 'egpu-alive läuft nicht' : 'egpu-alive nicht gefunden (config.json → egpu_alive)');
+    document.getElementById('btnEgpuStart').style.display = d.running ? 'none' : '';
+    document.getElementById('btnEgpuStart').disabled = !d.binary;
+    document.getElementById('btnEgpuStop').style.display = d.running ? '' : 'none';
+    const g = document.getElementById('egpuGpu');
+    g.className = 'egpu-gpu' + (gpuAvailable ? ' ok' : '');
+    g.textContent = gpuAvailable ? 'AMD-GPU erkannt → Vulkan0 (MoltenVK)' : 'Keine AMD-GPU erkannt → CPU-Modus (-ngl 0)';
+    document.getElementById('egpuWarn').style.display = (gpuAvailable && !d.running) ? 'block' : 'none';
+    if (was !== gpuAvailable) updatePreview();
+  } catch {}
+}
+async function startEgpu() {
+  const r = await fetch('/api/egpu/start', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+  const d = await r.json();
+  if (!d.ok) addLog('egpu-alive: ' + d.error);
+  pollEgpu();
+}
+async function stopEgpu() {
+  await fetch('/api/egpu/stop', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+  pollEgpu();
+}
+pollEgpu();
+setInterval(pollEgpu, 3000);
 
 function openChat() {
   const port = document.getElementById('port').value;
@@ -1232,12 +1426,12 @@ HTML_CHAT = r"""<!DOCTYPE html>
   <div>
     <div class="section-title">Sensoren</div>
     <div class="sensor-grid" id="sensors">
-      <div class="sensor-card"><div class="sensor-label">GPU</div><div class="sensor-value" id="senGpu">--</div></div>
+      <div class="sensor-card"><div class="sensor-label">GPU Temp</div><div class="sensor-value" id="senGpu">--</div></div>
       <div class="sensor-card"><div class="sensor-label">VRAM</div><div class="sensor-value" id="senJunc">--</div></div>
       <div class="sensor-card"><div class="sensor-label">Fan GPU</div><div class="sensor-value" id="senFan">--</div></div>
       <div class="sensor-card"><div class="sensor-label">Power</div><div class="sensor-value" id="senPpt">--</div></div>
-      <div class="sensor-card"><div class="sensor-label">CPU</div><div class="sensor-value" id="senCpu">--</div></div>
-      <div class="sensor-card"><div class="sensor-label">Fan CPU</div><div class="sensor-value" id="senFanCpu">--</div></div>
+      <div class="sensor-card"><div class="sensor-label">CPU Last</div><div class="sensor-value" id="senCpu">--</div></div>
+      <div class="sensor-card"><div class="sensor-label">GPU Last</div><div class="sensor-value" id="senFanCpu">--</div></div>
     </div>
   </div>
 
@@ -1560,57 +1754,31 @@ HTML_CHAT = r"""<!DOCTYPE html>
     try {
       const r = await fetch('/api/sensors', {signal: AbortSignal.timeout(5000)});
       const d = await r.json();
-      if (!d.ok || !d.output) return;
-      const out = d.output;
-
-      if (d.gpu && d.gpu.backend === 'nvidia') {
-        const g = d.gpu;
-        const gpuEl = document.getElementById('senGpu');
-        gpuEl.textContent = (g.temp != null ? g.temp + '°C' : '--');
-        gpuEl.className = 'sensor-value' + (g.temp != null && g.temp > 83 ? ' hot' : g.temp != null && g.temp < 40 ? ' cool' : '');
-
-        const vramEl = document.getElementById('senJunc');
+      if (!d.ok) return;
+      const set = (id, txt, cls) => {
+        const el = document.getElementById(id);
+        el.textContent = txt;
+        el.className = 'sensor-value' + (cls ? ' ' + cls : '');
+      };
+      const g = d.gpu;
+      if (g) {
+        set('senGpu', g.temp != null ? g.temp + '°C' : '--',
+            g.temp != null && g.temp > 85 ? 'hot' : g.temp != null && g.temp < 50 ? 'cool' : '');
         if (g.vram_used != null && g.vram_total) {
           const pct = Math.round(g.vram_used / g.vram_total * 100);
-          vramEl.textContent = Math.round(g.vram_used) + ' / ' + Math.round(g.vram_total) + ' MiB (' + pct + '%)';
-          vramEl.className = 'sensor-value' + (pct > 90 ? ' hot' : pct < 30 ? ' cool' : '');
+          set('senJunc', g.vram_used + ' / ' + g.vram_total + ' MiB', pct > 90 ? 'hot' : pct < 30 ? 'cool' : '');
         } else {
-          vramEl.textContent = '--';
-          vramEl.className = 'sensor-value';
+          set('senJunc', g.vram_used != null ? g.vram_used + ' MiB' : '--');
         }
-
-        document.getElementById('senFan').textContent = (g.fan != null ? g.fan + ' %' : '--');
-        document.getElementById('senPpt').textContent = (g.power != null ? g.power + ' W' : '--');
+        set('senFan', g.fan != null ? g.fan + ' RPM' : (g.fan_pct != null ? g.fan_pct + ' %' : '--'));
+        set('senPpt', g.power != null ? g.power + ' W' : '--');
+        set('senFanCpu', g.util != null ? g.util + ' %' : '--', g.util != null && g.util > 90 ? 'hot' : '');
       } else {
-        const amd = out.split('amdgpu-pci-0300')[1] || '';
-
-        const t = amd.match(/edge:\s+([+-]?[\d.]+)/);
-        const gpuVal = t ? parseFloat(t[1]) : null;
-        const gpuEl = document.getElementById('senGpu');
-        gpuEl.textContent = gpuVal ? gpuVal + '°C' : '--';
-        gpuEl.className = 'sensor-value' + (gpuVal && gpuVal > 75 ? ' hot' : gpuVal && gpuVal < 50 ? ' cool' : '');
-
-        const j = amd.match(/junction:\s+([+-]?[\d.]+)/);
-        const juncVal = j ? parseFloat(j[1]) : null;
-        const juncEl = document.getElementById('senJunc');
-        juncEl.textContent = juncVal ? juncVal + '°C' : '--';
-        juncEl.className = 'sensor-value' + (juncVal && juncVal > 95 ? ' hot' : juncVal && juncVal < 60 ? ' cool' : '');
-
-        const gf = amd.match(/fan1:\s+(\d+)\s+RPM/);
-        document.getElementById('senFan').textContent = gf && gf[1] > 0 ? gf[1] + ' RPM' : '--';
-
-        const p = amd.match(/PPT:\s+([\d.]+)\s+W/);
-        document.getElementById('senPpt').textContent = p ? p[1] + ' W' : '--';
+        ['senGpu','senJunc','senFan','senPpt','senFanCpu'].forEach(id => set(id, '--'));
+        set('senGpu', 'keine eGPU');
       }
-
-      const c = out.match(/Package id 0:\s+([+-]?[\d.]+)/);
-      const cpuVal = c ? parseFloat(c[1]) : null;
-      const cpuEl = document.getElementById('senCpu');
-      cpuEl.textContent = cpuVal ? cpuVal + '°C' : '--';
-      cpuEl.className = 'sensor-value' + (cpuVal && cpuVal > 80 ? ' hot' : cpuVal && cpuVal < 45 ? ' cool' : '');
-      
-      const cf = out.match(/fan2:\s+(\d+)\s+RPM/);
-      document.getElementById('senFanCpu').textContent = cf && cf[1] > 0 ? cf[1] + ' RPM' : '--';
+      set('senCpu', d.cpu_load != null ? d.cpu_load + ' %' : '--',
+          d.cpu_load != null && d.cpu_load > 90 ? 'hot' : d.cpu_load != null && d.cpu_load < 30 ? 'cool' : '');
     } catch {}
   }
 
@@ -1809,7 +1977,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             dirs.sort(key=str.lower)
             dirs = [{"name": n, "gguf": _count_gguf(p / n)} for n in dirs[:500]]
-            roots = [r for r in (home, "/media", "/mnt", "/") if os.path.isdir(r)]
+            roots = [r for r in (home, "/Volumes", "/") if os.path.isdir(r)]
             self.send_json({
                 "ok": True,
                 "path": str(p),
@@ -1846,19 +2014,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             seen.add(f.name)
                             mtp_models.append({"name": f.name, "path": str(f)})
             self.send_json(mtp_models)
+
+        elif path == "/api/dirs":
             self.send_json(models_dirs)
 
         elif path == "/api/status":
             global server_process
             running = server_process is not None and server_process.poll() is None
-            log_line = ""
-            if running and server_process.stderr:
-                try:
-                    import select
-                    if select.select([server_process.stderr], [], [], 0)[0]:
-                        log_line = server_process.stderr.readline().decode(errors="replace").strip()
-                except Exception:
-                    pass
+            lines = []
+            while log_pending and len(lines) < 50:
+                lines.append(log_pending.popleft())
+            log_line = "\n".join(lines)
             self.send_json({
                 "running": running,
                 "port": SERVER_PORT,
@@ -1866,34 +2032,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "log_line": log_line,
             })
 
-        elif self.path == "/api/sensors":
-            try:
-                result = subprocess.run(["sensors"], capture_output=True, text=True, timeout=5)
-                data = {"ok": True, "output": result.stdout}
-            except Exception as e:
-                data = {"ok": False, "error": str(e)}
-            # NVIDIA-Zweig (CUDA): strukturierte GPU-Werte, sensors-Output bleibt für CPU/Lüfter
-            try:
-                nv = subprocess.run(
-                    ["nvidia-smi", "--query-gpu=temperature.gpu,power.draw,fan.speed,utilization.gpu,memory.used,memory.total",
-                     "--format=csv,noheader,nounits"],
-                    capture_output=True, text=True, timeout=5)
-                parts = [p.strip() for p in nv.stdout.strip().split(",")]
-                if nv.returncode == 0 and len(parts) == 6:
-                    data["gpu"] = {
-                        "backend": "nvidia",
-                        "temp": float(parts[0]),
-                        "power": float(parts[1]),
-                        "fan": float(parts[2]),
-                        "util": float(parts[3]),
-                        "vram_used": float(parts[4]),
-                        "vram_total": float(parts[5]),
-                    }
-                else:
-                    data["gpu"] = None
-            except Exception:
-                data["gpu"] = None
-            self.send_json(data)
+        elif path == "/api/sensors":
+            self.send_json(mac_sensors())
+
+        elif path == "/api/egpu/status":
+            self.send_json({
+                "running": egpu_running(),
+                "binary": os.path.isfile(EGPU_ALIVE_BIN),
+                "amd_gpu": has_amd_gpu(),
+            })
+
+        elif path == "/api/logs":
+            self.send_json({"lines": list(log_buffer)})
 
         elif self.path == "/api/config":
             self.send_json({"models_dirs": models_dirs})
@@ -1903,14 +2053,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
 
     def do_POST(self):
-        global server_process, SERVER_PORT, models_dirs
+        global server_process, egpu_process, SERVER_PORT, models_dirs
 
         if self.path.startswith("/api/"):
             if not _is_origin_allowed(self):
                 self.send_json({"ok": False, "error": "Fremde Origin blockiert"}, 403)
                 return
             ctype = self.headers.get("Content-Type", "")
-            if "application/json" not in ctype and self.path in ("/api/start", "/api/stop", "/api/dirs/add", "/api/dirs/remove"):
+            if "application/json" not in ctype and self.path in ("/api/start", "/api/stop", "/api/dirs/add", "/api/dirs/remove",
+                                                                  "/api/egpu/start", "/api/egpu/stop"):
                 self.send_json({"ok": False, "error": "Content-Type application/json erforderlich"}, 403)
                 return
 
@@ -1922,13 +2073,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         if self.path == "/api/start":
-            if server_process and server_process.poll() is None:
-                server_process.terminate()
-                server_process.wait()
+            with proc_lock:
+                _stop_process(server_process)
             SERVER_PORT = body.get("port", 8080)
             cache_type_k = body.get("cache_type_k", "q4_0")
             cache_type_v = body.get("cache_type_v", "q4_0")
-            flash_attn = body.get("flash_attn", True)
+            # Gemma stürzt auf Vega/MoltenVK mit quantisiertem KV-Cache ab -> f16 erzwingen
+            if "gemma" in Path(body.get("model", "")).name.lower():
+                cache_type_k = cache_type_v = "f16"
+            flash_attn = body.get("flash_attn", False)
+            # GPU-Erkennung: mit AMD-eGPU auf Vulkan0 (MoltenVK) auslagern, sonst reiner CPU-Modus
+            gpu_available = has_amd_gpu(max_age=0)
+            ngl = body.get("ngl", 99) if gpu_available else 0
+            device_flag = ["--device", "Vulkan0"] if gpu_available else []
             batch_size = body.get("batch_size", 512)
             ubatch_size = body.get("ubatch_size", 64)
             mcp_proxy = body.get("mcp_proxy", False)
@@ -1982,17 +2139,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if models_preset:
                     cmd += ["--models-preset", models_preset]
                 cmd += [
-                    "-ngl",           str(body.get("ngl", 99)),
+                    "-ngl",           str(ngl),
                     "--ctx-size",     str(body.get("ctx_size", 4096)),
                     "--threads",      str(body.get("threads", 6)),
                     "--port",         str(SERVER_PORT),
-                    "--host",         "0.0.0.0",
+                    "--host",         SERVER_HOST,
                     "--cache-type-k", cache_type_k,
                     "--cache-type-v", cache_type_v,
                     "--batch-size",   str(batch_size),
                     "--ubatch-size",  str(ubatch_size),
                     "--n-predict", str(body.get("max_tokens", 2048)),
-                ] + mcp_flag + moe_flag
+                ] + device_flag + mcp_flag + moe_flag
                 # spec_flag only if no per-model INI (global default)
                 if not models_preset:
                     cmd += spec_flag
@@ -2000,17 +2157,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 cmd = [
                     LLAMA_SERVER,
                     "-m",             body["model"],
-                    "-ngl",           str(body.get("ngl", 99)),
+                    "-ngl",           str(ngl),
                     "--ctx-size",     str(body.get("ctx_size", 4096)),
                     "--threads",      str(body.get("threads", 6)),
                     "--port",         str(SERVER_PORT),
-                    "--host",         "0.0.0.0",               
+                    "--host",         SERVER_HOST,
                     "--cache-type-k", cache_type_k,
                     "--cache-type-v", cache_type_v,
                     "--batch-size",   str(batch_size),
                     "--ubatch-size",  str(ubatch_size),
                     "--n-predict", str(body.get("max_tokens", 2048)),
-                ] + mcp_flag + spec_flag + moe_flag
+                ] + device_flag + mcp_flag + spec_flag + moe_flag
             reasoning = body.get("reasoning", "deepseek")
             chat_template = body.get("chat_template", "")
             if chat_template == "gptoss":
@@ -2045,7 +2202,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     t, r, k, p = _sp[sampling_preset]
                     cmd += ["--temp", str(t), "--repeat-penalty", str(r), "--top-k", str(k), "--top-p", str(p)]
             if flash_attn:
-                cmd += ["--flash-attn", "1"]
+                cmd += ["--flash-attn", "on"]
             # Router-Modus: modelfile.ini generieren falls kein Preset angegeben
             if body.get("router_mode", False) and not body.get("models_preset", ""):
                 # Bestes Verzeichnis für Router-Modus: das mit den meisten .gguf-Dateien
@@ -2065,21 +2222,50 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 preset_path = os.path.join(LAUNCHER_DIR, "modelfile.ini")
                 _generate_modelfile_ini(preset_path, models_dir, body)
                 cmd += ["--models-preset", preset_path]
+            if not os.path.isfile(LLAMA_SERVER):
+                self.send_json({"ok": False, "error": "llama-server nicht gefunden: " + LLAMA_SERVER}, 500)
+                return
+            log_pending.clear()
+            log_pending.append("GPU: " + ("AMD erkannt → --device Vulkan0" if gpu_available
+                                          else "keine AMD-GPU → CPU-Modus (-ngl 0)"))
+            if gpu_available and not egpu_running():
+                log_pending.append("⚠ egpu-alive läuft nicht – die eGPU kann während der Inference getrennt werden.")
             try:
-                server_process = subprocess.Popen(
-                    cmd, stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE, cwd=LLAMA_CPP_DIR,
-                )
-                self.send_json({"ok": True})
+                with proc_lock:
+                    server_process = subprocess.Popen(
+                        cmd, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        cwd=LLAMA_CPP_DIR if os.path.isdir(LLAMA_CPP_DIR) else None,
+                    )
+                threading.Thread(target=_drain_stderr, args=(server_process,), daemon=True).start()
+                self.send_json({"ok": True, "gpu": gpu_available})
             except Exception as e:
                 self.send_json({"ok": False, "error": str(e)}, 500)
 
         elif self.path == "/api/stop":
-            if server_process and server_process.poll() is None:
-                server_process.terminate()
-                server_process.wait()
+            with proc_lock:
+                _stop_process(server_process)
             globals()["_router_mode"] = False
             self.send_json({"ok": True})
+
+        elif self.path == "/api/egpu/start":
+            if not os.path.isfile(EGPU_ALIVE_BIN):
+                self.send_json({"ok": False, "error": "egpu-alive nicht gefunden: " + EGPU_ALIVE_BIN})
+                return
+            with proc_lock:
+                if not egpu_running():
+                    try:
+                        egpu_process = subprocess.Popen([EGPU_ALIVE_BIN], stdout=subprocess.DEVNULL,
+                                                        stderr=subprocess.DEVNULL)
+                    except Exception as e:
+                        self.send_json({"ok": False, "error": str(e)}, 500)
+                        return
+            self.send_json({"ok": True, "running": egpu_running()})
+
+        elif self.path == "/api/egpu/stop":
+            with proc_lock:
+                _stop_process(egpu_process)
+            self.send_json({"ok": True, "running": False})
 
         elif self.path == "/api/file-exists":
             p = body.get("path", "")
@@ -2131,6 +2317,8 @@ def main():
     print(f"bagueDev Community Launcher v{VERSION}  ->  http://localhost:{LAUNCHER_PORT}")
     print(f"Modelle: {', '.join(models_dirs)}")
     print(f"llama-server: {LLAMA_SERVER}")
+    print(f"egpu-alive:   {EGPU_ALIVE_BIN}" + ("" if os.path.isfile(EGPU_ALIVE_BIN) else "  (nicht gefunden)"))
+    print("AMD-GPU:      " + ("erkannt" if has_amd_gpu() else "nicht erkannt → CPU-Modus"))
     print("Ctrl+C zum Beenden\n")
 
     httpd = http.server.HTTPServer(("localhost", LAUNCHER_PORT), Handler)
@@ -2146,9 +2334,8 @@ def main():
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nBeende...")
-        global server_process
-        if server_process and server_process.poll() is None:
-            server_process.terminate()
+        _stop_process(server_process)
+        _stop_process(egpu_process)
         httpd.server_close()
 
 

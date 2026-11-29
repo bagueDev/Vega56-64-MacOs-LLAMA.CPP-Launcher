@@ -31,3 +31,7 @@ venv/
 # --- macOS ---
 .DS_Store
 ._*
+
+# --- Launcher-Laufzeitdateien ---
+modelfile.ini
+models/

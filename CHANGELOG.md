@@ -1,5 +1,28 @@
 # Changelog
 
+## [Unreleased] – Community Launcher, macOS Intel Edition
+
+### Neu
+- **`bagueDEV_Launcher.py`** – Port des bagueDev Community Launchers 1.9.0 aus [V.I.N.CENT](https://github.com/bagueDev/V.I.N.CENT) für macOS Intel mit AMD-eGPU: Router-Modus, Speculative Decoding (MTP/Draft/N-Gram), CPU-MoE, Reasoning-Format, Sampling-Presets, Template-Fixes (Qwen/Gemma/GPT-OSS), Ordner-Browser, Chat mit Token-Monitor und optionalem Kokoro-TTS
+- **eGPU-Bereich** im Launcher: `egpu-alive` starten/stoppen, Warnung wenn eine AMD-GPU erkannt wird, aber `egpu-alive` nicht läuft
+- **GPU-Erkennung** über `ioreg` (Fallback `system_profiler`): mit Vega `--device Vulkan0`, ohne AMD-GPU automatisch `-ngl 0`
+- **Sensoren** im Chat aus den AMD-Treiberwerten (`ioreg` PerformanceStatistics): GPU-Temperatur, Lüfter, Leistung, VRAM, GPU-Last; dazu CPU-Last
+- **`config.example.json`** für den Mac; ohne `config.json` gelten Standardpfade (`~/llama.cpp`, `~/AI_Models`, `./egpu-alive`)
+
+### Unterschiede zu V.I.N.CENT
+- llama-server lauscht standardmäßig auf `127.0.0.1` statt `0.0.0.0` (einstellbar über `server_host`)
+- Flash Attention standardmäßig aus, Flag `--flash-attn on` (llama.cpp v0.6.0)
+- Gemma erzwingt KV-Cache `f16` (quantisierter Cache stürzt auf Vega/MoltenVK ab)
+
+### Behoben (gegenüber V.I.N.CENT 1.9.0)
+- `GET /api/dirs` fehlte – die Verzeichnisliste im Launcher blieb leer; `/api/mtp-models` antwortete doppelt
+- **Stopp-Knopf** schickte keinen JSON-Header und wurde vom Server mit 403 abgewiesen – der Server lief weiter
+- **Server-Log:** stderr wird jetzt laufend von einem eigenen Thread gelesen. Vorher kam pro Abfrage nur eine Zeile an, und llama-server konnte bei vollem Puffer hängen bleiben
+- Log-Zeilen gehen nicht mehr verloren, wenn der Server beim Start abstürzt
+- Prozesse werden mit Timeout beendet (keine Zombies), auch `egpu-alive` beim Beenden des Launchers
+
+---
+
 ## [1.3.0] - 29 Nov 2026
 
 ### Added
