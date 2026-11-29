@@ -111,7 +111,7 @@ Die Anzahl der **GPU Layers** bestimmt, wie viel vom Modell auf der GPU läuft:
 | **eGPU:** `egpu-alive` starten/stoppen, Warnung wenn es nicht läuft | ✅ Mac-spezifisch |
 | **GPU-Erkennung:** Vega → `--device Vulkan0`, sonst CPU-Modus | ✅ Mac-spezifisch |
 | **Sensoren:** GPU-Temp, Lüfter, Power, VRAM, Last der eGPU (über `ioreg`) | ✅ Mac-spezifisch |
-| MCP-Server V.I.N.C.E.N.T. | ⏳ folgt |
+| **Sprachausgabe** mit macOS-Stimmen (offline), Antwort per **Stopp-Knopf** abbrechen | ✅ |
 
 ```bash
 cp config.example.json config.json   # optional – ohne config.json gelten Standardpfade

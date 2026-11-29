@@ -17,6 +17,10 @@
 - **llama.cpp-Build wählbar:** Die Builds stehen in `config.json` unter `llama_builds` (Name → Pfad zu `llama-server`). Fehlt `config.json`, legt der Launcher sie beim ersten Start mit den gefundenen Builds (`~/llama.cpp`, `~/llama.cpp-new`) an. Die Auswahl im Launcher wird im Browser gespeichert. Für Inkling 2 wird ein Build ab b12849 benötigt
 - **Draft-Modell per Ordner-Browser** wählen (Datei anklicken); MTP-Köpfe werden auch erkannt, wenn ihr Name nur der Anfang des Modellnamens ist
 
+- **Stopp-Knopf im Chat:** Während die Antwort läuft, wird „Senden“ zu „■ Stopp“. Abbrechen trennt die Verbindung, llama-server hört sofort auf zu rechnen; der bisherige Text bleibt stehen und zählt zum Verlauf. Stoppt auch eine laufende Sprachausgabe
+- **Sprachausgabe mit macOS-Stimmen** (`say`, offline, ohne Installation): deutsche und englische Systemstimmen, Enhanced-Stimmen zuerst, Auswahl wird gespeichert. Kokoro-Stimmen erscheinen zusätzlich, wenn ein Kokoro-Server auf Port 7865 läuft
+- Der MCP-Server V.I.N.C.E.N.T. wird nicht portiert; die Option „MCP Proxy“ (Funktion von llama-server) bleibt
+
 ### Unterschiede zu V.I.N.CENT
 - llama-server lauscht standardmäßig auf `127.0.0.1` statt `0.0.0.0` (einstellbar über `server_host`)
 - Flash Attention standardmäßig aus, Flag `--flash-attn on` (llama.cpp v0.6.0)

@@ -420,6 +420,70 @@ def _gradio_get(path, timeout=90):
     with urllib.request.urlopen(KOKORO_URL + path, timeout=timeout) as r:
         return r.read()
 
+# ── macOS-Sprachausgabe (say) – offline, ohne Zusatzinstallation ──
+# Effekt-/Spaßstimmen von macOS ausblenden, nur normale Sprecher anbieten
+_MAC_NOVELTY = {"Albert", "Bad News", "Bahh", "Bells", "Boing", "Bubbles", "Cellos", "Wobble",
+                "Fred", "Good News", "Jester", "Organ", "Superstar", "Trinoids", "Whisper",
+                "Zarvox", "Junior", "Ralph", "Kathy", "Hysterical", "Deranged", "Pipe Organ"}
+_mac_voices_cache = None
+
+
+def mac_voices():
+    """[{'id': 'mac:Anna (Enhanced)', 'name': 'Anna (Enhanced)', 'lang': 'DE'}, …] für de/en-Stimmen."""
+    global _mac_voices_cache
+    if _mac_voices_cache is not None:
+        return _mac_voices_cache
+    voices = []
+    try:
+        out = subprocess.run(["say", "-v", "?"], capture_output=True, text=True, timeout=10).stdout
+        for line in out.splitlines():
+            m = re.match(r"^(.+?)\s+([a-z]{2}_[A-Z]{2})\s+#", line)
+            if not m:
+                continue
+            name, loc = m.group(1).strip(), m.group(2)
+            if loc[:2] not in ("de", "en") or name.split(" (")[0] in _MAC_NOVELTY:
+                continue
+            voices.append({"id": "mac:" + name, "name": name, "lang": loc[:2].upper()})
+    except Exception:
+        pass
+    # deutsche Stimmen zuerst, "Enhanced"/"Premium" vor den einfachen
+    voices.sort(key=lambda v: (v["lang"] != "DE", "Enhanced" not in v["name"] and "Premium" not in v["name"],
+                               v["name"].lower()))
+    _mac_voices_cache = voices
+    return voices
+
+
+def mac_tts(text, voice_id):
+    """Text -> WAV-Bytes über macOS 'say'. Fehler als ValueError mit deutscher Meldung."""
+    import tempfile
+    text = (text or "").strip()
+    if not text:
+        raise ValueError("Kein Text zum Vorlesen.")
+    if len(text) > 2000:
+        raise ValueError("Text zu lang (max. 2000 Zeichen pro Aufruf).")
+    names = {v["id"]: v["name"] for v in mac_voices()}
+    if voice_id not in names:
+        raise ValueError("Unbekannte Stimme.")
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, "tts.wav")
+        # Text über stdin, Stimme aus der geprüften Liste -> keine Shell, keine Argument-Injektion
+        r = subprocess.run(["say", "-v", names[voice_id], "-o", out, "--file-format=WAVE",
+                            "--data-format=LEI16@22050", "-f", "-"],
+                           input=text.encode("utf-8"), capture_output=True, timeout=120)
+        if r.returncode != 0 or not os.path.isfile(out):
+            raise ValueError("macOS-Sprachausgabe fehlgeschlagen.")
+        with open(out, "rb") as f:
+            return f.read()
+
+
+def kokoro_available():
+    try:
+        urllib.request.urlopen(KOKORO_URL + "/", timeout=1)
+        return True
+    except Exception:
+        return False
+
+
 def kokoro_tts(text, voice="am_liam"):
     """Text -> WAV-Bytes via Kokoro-Gradio. Fehler als deutsche Meldung (ValueError)."""
     text = (text or "").strip()
@@ -1472,15 +1536,11 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') hideAbout();
     </div>
     <div class="modal-section">Frameworks</div>
     <div class="modal-grid">
-      <span class="cat">Inference</span><span class="val">llama.cpp</span>
-      <span class="cat">Server</span><span class="val">uvicorn · h11</span>
-      <span class="cat">MCP</span><span class="val">MCP Python SDK</span>
-      <span class="cat">HTTP</span><span class="val">requests · http.server</span>
-      <span class="cat">Scraping</span><span class="val">beautifulsoup4 · crawl4ai</span>
-      <span class="cat">Media</span><span class="val">yt-dlp</span>
-      <span class="cat">Trends</span><span class="val">pytrends · ddgs</span>
-      <span class="cat">Browser</span><span class="val">Playwright</span>
-      <span class="cat">Database</span><span class="val">ChromaDB</span>
+      <span class="cat">Inference</span><span class="val">llama.cpp · Vulkan (MoltenVK)</span>
+      <span class="cat">GPU</span><span class="val">AMD Vega 56/64 eGPU · egpu-alive</span>
+      <span class="cat">Server</span><span class="val">Python http.server (nur Standardbibliothek)</span>
+      <span class="cat">Sprache</span><span class="val">macOS say · optional Kokoro</span>
+      <span class="cat">Basis</span><span class="val">bagueDev Community Launcher (V.I.N.CENT)</span>
     </div>
   </div>
 </div>
@@ -1545,6 +1605,7 @@ HTML_CHAT = r"""<!DOCTYPE html>
   button:hover { opacity: .85; }
   button:active { transform: scale(.97); }
   button:disabled { opacity: .3;cursor: not-allowed; }
+  #sendBtn.stop { background: #ef4444; color: #fff; }
   .btn-clear { background: transparent;color: var(--muted);border: 1px solid var(--border);font-family: var(--mono);font-weight: 400;font-size: .75rem; }
   aside { grid-area: sidebar;border-left: 1px solid var(--border);background: var(--surface);padding: 20px 16px;overflow-y: auto;display: flex;flex-direction: column;gap: 20px;scrollbar-width: thin;scrollbar-color: var(--border) transparent; }
   .section-title { font-family: var(--sans);font-size: .65rem;text-transform: uppercase;letter-spacing: .12em;color: var(--muted);margin-bottom: 10px; }
@@ -1614,19 +1675,13 @@ HTML_CHAT = r"""<!DOCTYPE html>
   <textarea id="input" placeholder="Nachricht... (Enter = senden, Shift+Enter = Zeilenumbruch)" rows="1"></textarea>
   <button class="btn-clear" onclick="clearChat()">Leeren</button>
   <button class="btn-clear" onclick="exportChat()">Export MD</button>
-  <label class="btn-clear" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;" title="Antwort vorlesen (Kokoro, EN/DE)">
+  <label class="btn-clear" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;" title="Antwort vorlesen">
     <input type="checkbox" id="ttsSpeak" style="width:14px;height:14px;cursor:pointer;">&#128266;
   </label>
-  <select id="ttsVoice" class="btn-clear" style="cursor:pointer;" title="TTS-Stimme (EN/DE)">
-    <option value="am_liam" selected>Liam (EN)</option>
-    <option value="af_heart">Heart (EN)</option>
-    <option value="af_bella">Bella (EN)</option>
-    <option value="bf_emma">Emma (EN)</option>
-    <option value="DE Thorsten (m)">Thorsten (DE)</option>
-    <option value="DE Martin (m)">Martin (DE)</option>
-    <option value="DE Victoria (w)">Victoria (DE)</option>
+  <select id="ttsVoice" class="btn-clear" style="cursor:pointer;max-width:170px;" title="Stimme (macOS-Systemstimmen, offline)">
+    <option value="">Stimmen laden…</option>
   </select>
-  <button id="sendBtn" onclick="sendMessage()" disabled>Senden</button>
+  <button id="sendBtn" onclick="sendOrStop()" disabled>Senden</button>
 </div>
 <audio id="ttsAudio" style="display:none;" controls></audio>
 <a id="ttsDl" class="btn-clear" style="display:none;" download="tts.wav">WAV</a>
@@ -1711,7 +1766,7 @@ HTML_CHAT = r"""<!DOCTYPE html>
     inputEl.style.height = Math.min(inputEl.scrollHeight, 140) + 'px';
   });
   inputEl.addEventListener('keydown', e => {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!sendBtn.disabled) sendMessage(); }
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!sendBtn.disabled && !currentAbort) sendMessage(); }
   });
 
   async function connect() {
@@ -1746,10 +1801,25 @@ HTML_CHAT = r"""<!DOCTYPE html>
 
   function escHtml(t) { return t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 
+  let currentAbort = null;   // AbortController der laufenden Antwort
+
+  function setSendMode(streaming) {
+    sendBtn.textContent = streaming ? '■ Stopp' : 'Senden';
+    sendBtn.classList.toggle('stop', streaming);
+    sendBtn.title = streaming ? 'Antwort abbrechen' : '';
+  }
+
+  function sendOrStop() {
+    if (currentAbort) { currentAbort.abort(); stopSpeaking(); return; }
+    sendMessage();
+  }
+
   async function sendMessage() {
     const text = inputEl.value.trim();
-    if (!text || !isConnected) return;
-    inputEl.value = ''; inputEl.style.height = 'auto'; sendBtn.disabled = true;
+    if (!text || !isConnected || currentAbort) return;
+    inputEl.value = ''; inputEl.style.height = 'auto';
+    currentAbort = new AbortController();
+    setSendMode(true);
     messages.push({role: 'user', content: text});
 
     const uel = document.createElement('div'); uel.className = 'msg user';
@@ -1835,6 +1905,7 @@ HTML_CHAT = r"""<!DOCTYPE html>
     try {
       const r = await fetch(SERVER_URL + '/v1/chat/completions', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
+        signal: currentAbort.signal,
         body: JSON.stringify({
           model: 'local', 
           messages: apiMsgs, 
@@ -1899,9 +1970,26 @@ HTML_CHAT = r"""<!DOCTYPE html>
       document.getElementById('statCompletion').textContent = totalCompletionTokens;
     } catch(e) {
       clearInterval(timerInterval);
-      cur.remove(); ac.textContent = 'Fehler: ' + e.message;
+      cur.remove();
+      if (e.name === 'AbortError') {
+        // Abgebrochen: bisherigen Text behalten (llama-server stoppt, sobald die Verbindung zu ist)
+        const elapsed = (Date.now() - t0) / 1000;
+        totalElapsed += elapsed;
+        totalCompletionTokens += ct;
+        document.getElementById('statTime').textContent = elapsed.toFixed(1) + 's';
+        document.getElementById('statTimeTotal').textContent = totalElapsed.toFixed(1) + 's';
+        const note = document.createElement('div');
+        note.style.cssText = 'font-size:.7rem;color:var(--muted);margin-top:4px;';
+        note.textContent = '⏹ abgebrochen';
+        ac.appendChild(note);
+        if (response.trim()) messages.push({role: 'assistant', content: response});
+      } else {
+        ac.textContent = 'Fehler: ' + e.message;
+      }
     }
-    sendBtn.disabled = false; inputEl.focus();
+    currentAbort = null;
+    setSendMode(false);
+    sendBtn.disabled = !isConnected; inputEl.focus();
   }
 
   function ttsClean(s) {
@@ -1922,8 +2010,36 @@ HTML_CHAT = r"""<!DOCTYPE html>
     return out.length ? out : [s.slice(0, 2000)];
   }
 
+  let ttsRun = 0;   // erhöht sich bei Stopp/neuem Vorlesen, alte Läufe brechen ab
+  function stopSpeaking() {
+    ttsRun++;
+    const audio = document.getElementById('ttsAudio');
+    audio.onended = null; audio.pause();
+  }
+
+  async function loadVoices() {
+    const sel = document.getElementById('ttsVoice');
+    try {
+      const voices = await (await fetch('/api/tts/voices')).json();
+      sel.innerHTML = '';
+      if (!voices.length) { sel.innerHTML = '<option value="">keine Stimmen</option>'; return; }
+      let group = '';
+      let og = null;
+      voices.forEach(v => {
+        if (v.lang !== group) { group = v.lang; og = document.createElement('optgroup'); og.label = v.lang === 'DE' ? 'Deutsch' : 'Englisch'; sel.appendChild(og); }
+        const o = document.createElement('option'); o.value = v.id; o.textContent = v.name; og.appendChild(o);
+      });
+      const saved = localStorage.getItem('ttsVoice');
+      if (saved && voices.some(v => v.id === saved)) sel.value = saved;
+      sel.addEventListener('change', () => localStorage.setItem('ttsVoice', sel.value));
+    } catch { sel.innerHTML = '<option value="">Stimmen nicht ladbar</option>'; }
+  }
+  loadVoices();
+
   async function speakText(text) {
     const audio = document.getElementById('ttsAudio');
+    stopSpeaking();
+    const run = ttsRun;
     try {
       const clean = ttsClean(text);
       if (!clean) return;
@@ -1935,14 +2051,16 @@ HTML_CHAT = r"""<!DOCTYPE html>
           body: JSON.stringify({text: chunk, voice})
         });
         const d = await r.json();
+        if (run !== ttsRun) return;   // inzwischen gestoppt
         if (!d.ok) { console.error('TTS:', d.error); return; }
         wavs.push(d.audio);
       }
+      if (run !== ttsRun) return;
       audio.style.display = 'block';
       let i = 0;
       audio.onended = () => {
         i++;
-        if (i < wavs.length) { audio.src = wavs[i]; audio.play().catch(e => console.error('TTS play:', e)); }
+        if (i < wavs.length && run === ttsRun) { audio.src = wavs[i]; audio.play().catch(e => console.error('TTS play:', e)); }
       };
       audio.src = wavs[0];
       await audio.play().catch(e => console.error('TTS play:', e));
@@ -2052,15 +2170,11 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') hideAbout();
     </div>
     <div class="modal-section">Frameworks</div>
     <div class="modal-grid">
-      <span class="cat">Inference</span><span class="val">llama.cpp</span>
-      <span class="cat">Server</span><span class="val">uvicorn · h11</span>
-      <span class="cat">MCP</span><span class="val">MCP Python SDK</span>
-      <span class="cat">HTTP</span><span class="val">requests · http.server</span>
-      <span class="cat">Scraping</span><span class="val">beautifulsoup4 · crawl4ai</span>
-      <span class="cat">Media</span><span class="val">yt-dlp</span>
-      <span class="cat">Trends</span><span class="val">pytrends · ddgs</span>
-      <span class="cat">Browser</span><span class="val">Playwright</span>
-      <span class="cat">Database</span><span class="val">ChromaDB</span>
+      <span class="cat">Inference</span><span class="val">llama.cpp · Vulkan (MoltenVK)</span>
+      <span class="cat">GPU</span><span class="val">AMD Vega 56/64 eGPU · egpu-alive</span>
+      <span class="cat">Server</span><span class="val">Python http.server (nur Standardbibliothek)</span>
+      <span class="cat">Sprache</span><span class="val">macOS say · optional Kokoro</span>
+      <span class="cat">Basis</span><span class="val">bagueDev Community Launcher (V.I.N.CENT)</span>
     </div>
   </div>
 </div>
@@ -2310,6 +2424,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "amd_gpu": has_amd_gpu(),
                 "amd_device": amd_vulkan_device() if has_amd_gpu() else None,
             })
+
+        elif path == "/api/tts/voices":
+            voices = list(mac_voices())
+            if kokoro_available():
+                voices += [{"id": v, "name": v + " (Kokoro)", "lang": "DE" if v.startswith("DE ") else "EN"}
+                           for v in sorted(KOKORO_VOICES)]
+            self.send_json(voices)
 
         elif path == "/api/builds":
             self.send_json([{"name": b["name"], "version": b["version"]} for b in BUILDS])
@@ -2598,7 +2719,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         elif self.path == "/api/tts":
             try:
-                wav = kokoro_tts(body.get("text", ""), body.get("voice", "am_liam"))
+                voice = body.get("voice", "")
+                if voice.startswith("mac:"):
+                    wav = mac_tts(body.get("text", ""), voice)
+                else:
+                    wav = kokoro_tts(body.get("text", ""), voice or "am_liam")
                 self.send_json({"ok": True,
                                 "audio": "data:audio/wav;base64," + base64.b64encode(wav).decode()})
             except ValueError as e:
