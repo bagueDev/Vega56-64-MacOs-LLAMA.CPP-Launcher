@@ -53,6 +53,43 @@ _cfg = _load_config()
 LLAMA_CPP_DIR = os.path.expanduser(_cfg["llama_cpp_dir"])
 VERSION = "1.9.0-mac.1"
 LLAMA_SERVER = os.path.expanduser(_cfg["llama_server"])
+
+
+def _find_builds():
+    """llama.cpp-Builds: der aus config.json plus ~/llama.cpp-new, falls vorhanden.
+    In config.json lässt sich die Liste mit "llama_builds": {"Name": "/pfad/llama-server"} ersetzen."""
+    if isinstance(_cfg.get("llama_builds"), dict) and _cfg["llama_builds"]:
+        items = [(k, os.path.expanduser(v)) for k, v in _cfg["llama_builds"].items()]
+    else:
+        items = [("Stabil", LLAMA_SERVER)]
+        extra = os.path.expanduser("~/llama.cpp-new/build/bin/llama-server")
+        if os.path.isfile(extra) and os.path.realpath(extra) != os.path.realpath(LLAMA_SERVER):
+            items.append(("Neu (llama.cpp-new)", extra))
+    builds = []
+    for name, server in items:
+        if not os.path.isfile(server):
+            continue
+        version = ""
+        try:
+            out = subprocess.run([server, "--version"], capture_output=True, text=True, timeout=15)
+            m = re.search(r"\(build (\d+)", out.stdout + out.stderr)
+            version = "b" + m.group(1) if m else ""
+        except Exception:
+            pass
+        # Arbeitsordner = llama.cpp-Wurzel (…/build/bin/llama-server -> drei Ebenen hoch)
+        root = os.path.dirname(os.path.dirname(os.path.dirname(server)))
+        builds.append({"name": name, "server": server, "version": version, "root": root})
+    return builds
+
+
+BUILDS = _find_builds()
+
+
+def _build_for(name):
+    for b in BUILDS:
+        if b["name"] == name:
+            return b
+    return BUILDS[0] if BUILDS else {"name": "", "server": LLAMA_SERVER, "version": "", "root": LLAMA_CPP_DIR}
 _raw_models = _cfg["models_dir"]
 DEFAULT_MODELS = [os.path.expanduser(d) for d in (_raw_models if isinstance(_raw_models, list) else [_raw_models])]
 EGPU_ALIVE_BIN = os.path.join(LAUNCHER_DIR, os.path.expanduser(_cfg["egpu_alive"]))  # relativ = zum Launcher-Ordner
@@ -636,6 +673,10 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
       <input class="opt-input" id="ctxSize" value="4096" type="number" step="512">
     </div>
     <div class="opt-group">
+      <div class="opt-label">llama.cpp Build</div>
+      <select class="opt-input" id="buildSel" style="cursor:pointer;"></select>
+    </div>
+    <div class="opt-group">
       <div class="opt-label">GPU Layers</div>
       <input class="opt-input" id="ngl" value="99" type="number">
     </div>
@@ -708,8 +749,8 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
       <select class="opt-input" id="specType" style="width:130px;padding:4px 6px;">
         <option value="none">Aus (kein Spec)</option>
         <option value="draft-mtp">MTP (draft-mtp)</option>
-        <option value="draft">Draft-Modell (draft)</option>
-        <option value="ngram">N-Gram (ngram)</option>
+        <option value="draft-simple">Draft-Modell (draft-simple)</option>
+        <option value="ngram-simple">N-Gram (ngram-simple)</option>
         <option value="ngram-mod">N-Gram-Mod (ngram-mod)</option>
       </select>
       <input class="opt-input" id="specDraftNMax" value="4" type="number" min="1" max="16" style="width:50px;padding:4px 6px;" title="Anzahl Draft-Tokens">
@@ -913,9 +954,9 @@ function setDraft(path, auto) {
   }
   sel.value = path;
   const spec = document.getElementById('specType');
-  if (!path) { if (spec.value === 'draft-mtp' || spec.value === 'draft') spec.value = 'none'; }
+  if (!path) { if (spec.value === 'draft-mtp' || spec.value === 'draft-simple') spec.value = 'none'; }
   else if (path.split('/').pop().toLowerCase().startsWith('mtp-')) spec.value = 'draft-mtp';
-  else if (spec.value === 'none' || spec.value === 'draft-mtp') spec.value = 'draft';
+  else if (spec.value === 'none' || spec.value === 'draft-mtp') spec.value = 'draft-simple';
   updatePreview();
 }
 
@@ -1152,7 +1193,7 @@ function suggestSpecType() {
       if (sel.value === 'none') sel.value = 'draft-mtp';
     }
   } else {
-    if (sel.value === 'none') sel.value = 'draft';
+    if (sel.value === 'none') sel.value = 'draft-simple';
   }
   updatePreview();
 }
@@ -1215,6 +1256,7 @@ async function startServer() {
     port: parseInt(document.getElementById('port').value),
     threads: parseInt(document.getElementById('threads').value),
     threads_batch: parseInt(document.getElementById('threadsBatch').value),
+    build: document.getElementById('buildSel').value,
     cache_type_k: document.getElementById('cacheTypeK').value,
     cache_type_v: document.getElementById('cacheTypeV').value,
     batch_size: parseInt(document.getElementById('batchSize').value),
@@ -1344,6 +1386,25 @@ async function stopEgpu() {
 }
 pollEgpu();
 setInterval(pollEgpu, 3000);
+
+async function loadBuilds() {
+  try {
+    const r = await fetch('/api/builds');
+    const builds = await r.json();
+    const sel = document.getElementById('buildSel');
+    sel.innerHTML = '';
+    builds.forEach(b => {
+      const o = document.createElement('option');
+      o.value = b.name;
+      o.textContent = b.name + (b.version ? ' · ' + b.version : '');
+      sel.appendChild(o);
+    });
+    const saved = localStorage.getItem('llamaBuild');
+    if (saved && builds.some(b => b.name === saved)) sel.value = saved;
+    sel.addEventListener('change', () => localStorage.setItem('llamaBuild', sel.value));
+  } catch {}
+}
+loadBuilds();
 
 function openChat() {
   const port = document.getElementById('port').value;
@@ -1976,6 +2037,11 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') hideAbout();
 </html>"""
 
 
+# Alte Launcher-Werte auf gültige llama.cpp-Namen abbilden ("draft"/"ngram" kennt llama-server nicht
+# und bricht mit "unknown speculative type" ab).
+SPEC_ALIASES = {"draft": "draft-simple", "ngram": "ngram-simple"}
+
+
 def _generate_modelfile_ini(preset_path, models_dir, body):
     """Generiert eine modelfile.ini aus aktuellen Einstellungen für Router-Modus."""
     import glob
@@ -2006,7 +2072,7 @@ def _generate_modelfile_ini(preset_path, models_dir, body):
     reasoning = body.get("reasoning", "deepseek")
     ngl = body.get("ngl", 99)
     cpu_moe = body.get("n_cpu_moe", 15) if body.get("cpu_moe", False) else None
-    spec_type = body.get("spec_type", "none")
+    spec_type = SPEC_ALIASES.get(body.get("spec_type", "none"), body.get("spec_type", "none"))
     spec_n_max = body.get("spec_draft_n_max", 4)
     model_draft = body.get("model_draft", "")
     chat_template = body.get("chat_template", "")
@@ -2036,7 +2102,7 @@ def _generate_modelfile_ini(preset_path, models_dir, body):
         lines.append(f"spec-draft-n-max = {spec_n_max}")
         if model_draft:
             lines.append(f"model-draft = {model_draft}")
-        if spec_type in ("ngram-mod", "ngram"):
+        if spec_type == "ngram-mod":
             lines.append("spec-ngram-mod-n-match = 24")
             lines.append("spec-ngram-mod-n-min = 48")
             lines.append("spec-ngram-mod-n-max = 64")
@@ -2214,6 +2280,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "amd_device": amd_vulkan_device() if has_amd_gpu() else None,
             })
 
+        elif path == "/api/builds":
+            self.send_json([{"name": b["name"], "version": b["version"]} for b in BUILDS])
+
         elif path == "/api/logs":
             self.send_json({"lines": list(log_buffer)})
 
@@ -2245,6 +2314,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         if self.path == "/api/start":
+            build = _build_for(body.get("build", ""))
+            server_bin = build["server"]
             with proc_lock:
                 _stop_process(server_process)
             SERVER_PORT = body.get("port", 8080)
@@ -2271,14 +2342,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             ubatch_size = body.get("ubatch_size", 64)
             mcp_proxy = body.get("mcp_proxy", False)
             mcp_flag = ["--webui-mcp-proxy"] if mcp_proxy else []
-            spec_type = body.get("spec_type", "none")
+            spec_type = SPEC_ALIASES.get(body.get("spec_type", "none"), body.get("spec_type", "none"))
             spec_flag = []
             if spec_type and spec_type != "none":
                 spec_flag += ["--spec-type", spec_type, "--spec-draft-n-max", str(body.get("spec_draft_n_max", 4))]
                 model_draft = body.get("model_draft", "")
                 if model_draft:
                     spec_flag += ["-md", model_draft]
-                if spec_type in ("ngram-mod", "ngram"):
+                if spec_type == "ngram-mod":
                     spec_flag += ["--spec-ngram-mod-n-match", "24", "--spec-ngram-mod-n-min", "48", "--spec-ngram-mod-n-max", "64"]
             
             # Validierungswarnung: MTP mit non-MTP-Draft
@@ -2313,7 +2384,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 models_max = body.get("models_max", 1)
                 models_preset = body.get("models_preset", "")
                 cmd = [
-                    LLAMA_SERVER,
+                    server_bin,
                     "--models-dir",   models_dir,
                     "--models-max",   str(models_max),
                 ]
@@ -2337,7 +2408,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     cmd += spec_flag
             else:
                 cmd = [
-                    LLAMA_SERVER,
+                    server_bin,
                     "-m",             body["model"],
                     "-ngl",           str(ngl),
                     "--ctx-size",     str(body.get("ctx_size", 4096)),
@@ -2405,10 +2476,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 preset_path = os.path.join(LAUNCHER_DIR, "modelfile.ini")
                 _generate_modelfile_ini(preset_path, models_dir, body)
                 cmd += ["--models-preset", preset_path]
-            if not os.path.isfile(LLAMA_SERVER):
-                self.send_json({"ok": False, "error": "llama-server nicht gefunden: " + LLAMA_SERVER}, 500)
+            if not os.path.isfile(server_bin):
+                self.send_json({"ok": False, "error": "llama-server nicht gefunden: " + server_bin}, 500)
                 return
             log_pending.clear()
+            log_pending.append("llama.cpp: " + build["name"] + (" (" + build["version"] + ")" if build["version"] else ""))
+            if (arch or "").startswith("inkling") and build["root"] == os.path.expanduser("~/llama.cpp"):
+                log_pending.append("⚠ Inkling braucht einen neuen Build (≥ b12849) – unter 'llama.cpp Build' den neuen wählen.")
             log_pending.append("GPU: " + ("AMD erkannt → --device " + amd_dev if gpu_available
                                           else "keine AMD-eGPU → CPU-Modus (--device none, -ngl 0)"))
             if force_f16:
@@ -2421,7 +2495,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     server_process = subprocess.Popen(
                         cmd, stdout=subprocess.DEVNULL,
                         stderr=subprocess.PIPE,
-                        cwd=LLAMA_CPP_DIR if os.path.isdir(LLAMA_CPP_DIR) else None,
+                        cwd=build["root"] if os.path.isdir(build["root"]) else None,
                     )
                 threading.Thread(target=_drain_stderr, args=(server_process,), daemon=True).start()
                 self.send_json({"ok": True, "gpu": gpu_available})
@@ -2517,7 +2591,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 def main():
     print(f"bagueDev Community Launcher v{VERSION}  ->  http://localhost:{LAUNCHER_PORT}")
     print(f"Modelle: {', '.join(models_dirs)}")
-    print(f"llama-server: {LLAMA_SERVER}")
+    for b in BUILDS:
+        print(f"llama.cpp:    {b['name']} {b['version']}  ({b['server']})")
     print(f"egpu-alive:   {EGPU_ALIVE_BIN}" + ("" if os.path.isfile(EGPU_ALIVE_BIN) else "  (nicht gefunden)"))
     print("AMD-GPU:      " + ("erkannt" if has_amd_gpu() else "nicht erkannt → CPU-Modus"))
     print("Ctrl+C zum Beenden\n")

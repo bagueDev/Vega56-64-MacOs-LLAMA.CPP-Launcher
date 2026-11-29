@@ -14,6 +14,9 @@
 - **CPU-Modus explizit** mit `--device none`: Die Intel UHD 630 war in jeder Messung langsamer als die CPU (Prompt 5–11 statt 24 tok/s) und stürzt mit Flash Attention ab
 - **Vega über den Namen wählen** (`llama-server --list-devices`) statt fest `Vulkan0` – ohne eGPU ist `Vulkan0` die Intel UHD 630
 
+- **llama.cpp-Build wählbar:** Der Launcher findet `~/llama.cpp` und `~/llama.cpp-new` automatisch (oder eine eigene Liste unter `llama_builds` in `config.json`); die Auswahl wird im Browser gespeichert. Für Inkling 2 wird ein Build ab b12849 benötigt
+- **Draft-Modell per Ordner-Browser** wählen (Datei anklicken); MTP-Köpfe werden auch erkannt, wenn ihr Name nur der Anfang des Modellnamens ist
+
 ### Unterschiede zu V.I.N.CENT
 - llama-server lauscht standardmäßig auf `127.0.0.1` statt `0.0.0.0` (einstellbar über `server_host`)
 - Flash Attention standardmäßig aus, Flag `--flash-attn on` (llama.cpp v0.6.0)
@@ -24,6 +27,7 @@
 - **Stopp-Knopf** schickte keinen JSON-Header und wurde vom Server mit 403 abgewiesen – der Server lief weiter
 - **Server-Log:** stderr wird jetzt laufend von einem eigenen Thread gelesen. Vorher kam pro Abfrage nur eine Zeile an, und llama-server konnte bei vollem Puffer hängen bleiben
 - Log-Zeilen gehen nicht mehr verloren, wenn der Server beim Start abstürzt
+- **Speculative Decoding „Draft-Modell“ und „N-Gram“** übergaben `draft` bzw. `ngram` – llama-server kennt diese Namen nicht und startete gar nicht. Jetzt `draft-simple` und `ngram-simple`; die N-Gram-Mod-Parameter werden nur noch bei `ngram-mod` gesetzt
 - Prozesse werden mit Timeout beendet (keine Zombies), auch `egpu-alive` beim Beenden des Launchers
 
 ---
