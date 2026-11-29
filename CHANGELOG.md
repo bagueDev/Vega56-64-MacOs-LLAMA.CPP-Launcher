@@ -12,7 +12,7 @@
 ### Unterschiede zu V.I.N.CENT
 - llama-server lauscht standardmäßig auf `127.0.0.1` statt `0.0.0.0` (einstellbar über `server_host`)
 - Flash Attention standardmäßig aus, Flag `--flash-attn on` (llama.cpp v0.6.0)
-- Gemma erzwingt KV-Cache `f16` (quantisierter Cache stürzt auf Vega/MoltenVK ab)
+- Gemma erzwingt KV-Cache `f16` – erkannt über `general.architecture` im GGUF, damit auch Finetunes wie `NVIDIA-Nemotron-3.5-Bolt-E4B` (intern `gemma4`) erfasst werden. Mit `q4_0` lieferten sie nur Zeichensalat.
 
 ### Behoben (gegenüber V.I.N.CENT 1.9.0)
 - `GET /api/dirs` fehlte – die Verzeichnisliste im Launcher blieb leer; `/api/mtp-models` antwortete doppelt

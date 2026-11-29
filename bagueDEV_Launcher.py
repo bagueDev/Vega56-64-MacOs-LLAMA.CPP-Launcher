@@ -209,6 +209,53 @@ def mac_sensors():
     return data
 
 
+def gguf_architecture(path):
+    """Liest general.architecture aus dem GGUF-Header (z. B. 'gemma4'), None bei Fehlern.
+    Nötig, weil Finetunes wie 'NVIDIA-Nemotron-…-E4B' intern Gemma sind."""
+    import struct
+    sizes = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+    try:
+        with open(path, "rb") as f:
+            if f.read(4) != b"GGUF":
+                return None
+            version, = struct.unpack("<I", f.read(4))
+            if version < 2:
+                return None
+            _, n_kv = struct.unpack("<QQ", f.read(16))
+
+            def read_str():
+                n, = struct.unpack("<Q", f.read(8))
+                if n > 1 << 20:
+                    raise ValueError("String zu lang")
+                return f.read(n)
+
+            def skip(vtype):
+                if vtype in sizes:
+                    f.seek(sizes[vtype], 1)
+                elif vtype == 8:
+                    n, = struct.unpack("<Q", f.read(8))
+                    f.seek(n, 1)
+                elif vtype == 9:
+                    etype, n = struct.unpack("<IQ", f.read(12))
+                    if etype in sizes:
+                        f.seek(sizes[etype] * n, 1)
+                    else:
+                        for _ in range(n):
+                            skip(etype)
+                else:
+                    raise ValueError("Unbekannter GGUF-Typ")
+
+            for _ in range(min(n_kv, 256)):
+                key = read_str()
+                vtype, = struct.unpack("<I", f.read(4))
+                if key == b"general.architecture" and vtype == 8:
+                    return read_str().decode(errors="replace").lower()
+                skip(vtype)
+    except (OSError, ValueError, struct.error):
+        return None
+    return None
+
+
 def egpu_running():
     return egpu_process is not None and egpu_process.poll() is None
 
@@ -2078,8 +2125,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             SERVER_PORT = body.get("port", 8080)
             cache_type_k = body.get("cache_type_k", "q4_0")
             cache_type_v = body.get("cache_type_v", "q4_0")
-            # Gemma stürzt auf Vega/MoltenVK mit quantisiertem KV-Cache ab -> f16 erzwingen
-            if "gemma" in Path(body.get("model", "")).name.lower():
+            # Gemma (auch Finetunes wie Nemotron-E4B) liefert mit quantisiertem KV-Cache
+            # Unsinn oder stürzt ab -> f16 erzwingen. Architektur aus dem GGUF lesen, nicht aus dem Namen.
+            model_path = body.get("model", "")
+            arch = gguf_architecture(model_path) if model_path else None
+            force_f16 = (arch or "").startswith("gemma") or "gemma" in Path(model_path).name.lower()
+            if force_f16 and (cache_type_k != "f16" or cache_type_v != "f16"):
                 cache_type_k = cache_type_v = "f16"
             flash_attn = body.get("flash_attn", False)
             # GPU-Erkennung: mit AMD-eGPU auf Vulkan0 (MoltenVK) auslagern, sonst reiner CPU-Modus
@@ -2228,6 +2279,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             log_pending.clear()
             log_pending.append("GPU: " + ("AMD erkannt → --device Vulkan0" if gpu_available
                                           else "keine AMD-GPU → CPU-Modus (-ngl 0)"))
+            if force_f16:
+                log_pending.append("Architektur " + (arch or "gemma") + " → KV-Cache auf f16 gesetzt "
+                                   "(q4_0/q8_0 liefert bei Gemma unbrauchbare Antworten).")
             if gpu_available and not egpu_running():
                 log_pending.append("⚠ egpu-alive läuft nicht – die eGPU kann während der Inference getrennt werden.")
             try:
