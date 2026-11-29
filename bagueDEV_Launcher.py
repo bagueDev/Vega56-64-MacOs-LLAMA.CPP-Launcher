@@ -295,7 +295,8 @@ CPU_LOGICAL = _sysctl_int("hw.logicalcpu") or os.cpu_count() or 4
 def ram_usage():
     """System-RAM (belegt/gesamt in MiB) und RAM von llama-server, macOS über vm_stat/ps."""
     total = _sysctl_int("hw.memsize")
-    res = {"ram_total": round(total / 1048576) if total else None, "ram_used": None, "ram_llama": None}
+    res = {"ram_total": round(total / 1048576) if total else None, "ram_used": None,
+           "ram_free": None, "ram_llama": None}
     try:
         out = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=3).stdout
         page = int(re.search(r"page size of (\d+)", out).group(1))
@@ -304,6 +305,10 @@ def ram_usage():
         used = (pages.get("Anonymous pages", 0) - pages.get("Pages purgeable", 0)
                 + pages.get("Pages wired down", 0) + pages.get("Pages occupied by compressor", 0))
         res["ram_used"] = round(used * page / 1048576)
+        # verfügbar: frei + inaktiv + spekulativ + entfernbar (macOS gibt das bei Bedarf sofort her)
+        avail = (pages.get("Pages free", 0) + pages.get("Pages inactive", 0)
+                 + pages.get("Pages speculative", 0) + pages.get("Pages purgeable", 0))
+        res["ram_free"] = round(avail * page / 1048576)
     except Exception:
         pass
     proc = server_process
@@ -1549,8 +1554,8 @@ HTML_CHAT = r"""<!DOCTYPE html>
       <div class="sensor-card"><div class="sensor-label">Power</div><div class="sensor-value" id="senPpt">--</div></div>
       <div class="sensor-card"><div class="sensor-label">CPU Last</div><div class="sensor-value" id="senCpu">--</div></div>
       <div class="sensor-card"><div class="sensor-label">GPU Last</div><div class="sensor-value" id="senFanCpu">--</div></div>
-      <div class="sensor-card"><div class="sensor-label">RAM System</div><div class="sensor-value" id="senRam">--</div></div>
-      <div class="sensor-card"><div class="sensor-label">RAM Modell</div><div class="sensor-value" id="senRamLlama">--</div></div>
+      <div class="sensor-card"><div class="sensor-label" title="Noch verfügbarer Arbeitsspeicher">RAM frei</div><div class="sensor-value" id="senRam">--</div></div>
+      <div class="sensor-card"><div class="sensor-label" title="Speicher von llama-server inkl. eingeblendeter Modelldatei">RAM Modell</div><div class="sensor-value" id="senRamLlama">--</div></div>
     </div>
   </div>
 
@@ -1897,9 +1902,9 @@ HTML_CHAT = r"""<!DOCTYPE html>
         set('senGpu', 'keine eGPU');
       }
       const gb = mb => (mb / 1024).toFixed(1);
-      if (d.ram_used != null && d.ram_total) {
-        const pct = Math.round(d.ram_used / d.ram_total * 100);
-        set('senRam', gb(d.ram_used) + ' / ' + gb(d.ram_total) + ' GB', pct > 90 ? 'hot' : pct < 50 ? 'cool' : '');
+      if (d.ram_free != null && d.ram_total) {
+        const pct = Math.round(d.ram_free / d.ram_total * 100);
+        set('senRam', gb(d.ram_free) + ' / ' + gb(d.ram_total) + ' GB', pct < 10 ? 'hot' : pct > 40 ? 'cool' : '');
       } else set('senRam', '--');
       set('senRamLlama', d.ram_llama != null ? gb(d.ram_llama) + ' GB' : '--');
       set('senCpu', d.cpu_load != null ? d.cpu_load + ' %' : '--',
