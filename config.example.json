@@ -1,6 +1,8 @@
 {
-  "llama_server": "~/llama.cpp/build/bin/llama-server",
-  "llama_cpp_dir": "~/llama.cpp",
+  "llama_builds": {
+    "Stabil": "~/llama.cpp/build/bin/llama-server",
+    "Neu (llama.cpp-new)": "~/llama.cpp-new/build/bin/llama-server"
+  },
   "models_dir": ["~/AI_Models", "/Volumes/DeineSSD/AI_Models"],
   "egpu_alive": "./egpu-alive",
   "server_host": "127.0.0.1",

@@ -43,8 +43,7 @@ def _load_config():
             cfg = json.load(f)
             defaults.update(cfg)
     except FileNotFoundError:
-        print(f"ℹ️  Keine config.json gefunden – nutze Standardpfade ({CONFIG_PATH}).")
-        print("   Zum Anpassen: config.example.json nach config.json kopieren.")
+        defaults["_create_config"] = True
     except Exception as e:
         print(f"⚠️  config.json fehlerhaft, nutze Standardpfade: {e}")
     return defaults
@@ -83,6 +82,38 @@ def _find_builds():
 
 
 BUILDS = _find_builds()
+
+
+def _tilde(path):
+    home = os.path.expanduser("~")
+    return "~" + path[len(home):] if path == home or path.startswith(home + os.sep) else path
+
+
+def _write_initial_config():
+    """Erster Start ohne config.json: Datei mit den gefundenen Builds anlegen, damit
+    alle Pfade an einer sichtbaren Stelle stehen und dort angepasst werden können."""
+    egpu = _cfg["egpu_alive"]
+    cfg = {
+        "llama_builds": {b["name"]: _tilde(b["server"]) for b in BUILDS} or {"Stabil": _tilde(LLAMA_SERVER)},
+        "models_dir": [_tilde(os.path.expanduser(d)) for d in
+                       (_cfg["models_dir"] if isinstance(_cfg["models_dir"], list) else [_cfg["models_dir"]])],
+        "egpu_alive": "./" + os.path.basename(egpu) if os.path.dirname(egpu) == LAUNCHER_DIR else _tilde(egpu),
+        "server_host": _cfg["server_host"],
+        "launcher_port": _cfg["launcher_port"],
+        "server_port": _cfg["server_port"],
+    }
+    try:
+        with open(CONFIG_PATH, "x") as f:
+            json.dump(cfg, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        print(f"ℹ️  config.json angelegt: {CONFIG_PATH}")
+        print("   Dort stehen llama.cpp-Builds, Modellordner und Ports – Änderungen gelten nach Neustart.")
+    except OSError as e:
+        print(f"⚠️  config.json konnte nicht angelegt werden: {e}")
+
+
+if _cfg.get("_create_config"):
+    _write_initial_config()
 
 
 def _build_for(name):

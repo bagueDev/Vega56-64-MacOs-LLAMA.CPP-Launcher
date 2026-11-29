@@ -14,7 +14,7 @@
 - **CPU-Modus explizit** mit `--device none`: Die Intel UHD 630 war in jeder Messung langsamer als die CPU (Prompt 5–11 statt 24 tok/s) und stürzt mit Flash Attention ab
 - **Vega über den Namen wählen** (`llama-server --list-devices`) statt fest `Vulkan0` – ohne eGPU ist `Vulkan0` die Intel UHD 630
 
-- **llama.cpp-Build wählbar:** Der Launcher findet `~/llama.cpp` und `~/llama.cpp-new` automatisch (oder eine eigene Liste unter `llama_builds` in `config.json`); die Auswahl wird im Browser gespeichert. Für Inkling 2 wird ein Build ab b12849 benötigt
+- **llama.cpp-Build wählbar:** Die Builds stehen in `config.json` unter `llama_builds` (Name → Pfad zu `llama-server`). Fehlt `config.json`, legt der Launcher sie beim ersten Start mit den gefundenen Builds (`~/llama.cpp`, `~/llama.cpp-new`) an. Die Auswahl im Launcher wird im Browser gespeichert. Für Inkling 2 wird ein Build ab b12849 benötigt
 - **Draft-Modell per Ordner-Browser** wählen (Datei anklicken); MTP-Köpfe werden auch erkannt, wenn ihr Name nur der Anfang des Modellnamens ist
 
 ### Unterschiede zu V.I.N.CENT
