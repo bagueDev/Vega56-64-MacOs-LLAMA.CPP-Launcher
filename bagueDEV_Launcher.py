@@ -487,6 +487,8 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
                padding:8px 14px;cursor:pointer;height:auto;border-radius:0;}
   .browse-item:hover{background:var(--bg);}
   .browse-item .cnt{margin-left:auto;font-size:0.65rem;color:var(--green);}
+  .browse-item.file{color:var(--accent2);}
+  .browse-item.file .cnt{color:var(--muted);}
   .browse-empty{padding:14px;font-size:0.72rem;color:var(--muted);}
   .browse-foot{padding:10px 14px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:8px;}
 
@@ -608,7 +610,7 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
 <div class="browse-overlay" id="browseOverlay" onclick="if(event.target===this)closeBrowse()">
   <div class="browse-modal">
     <div class="browse-head">
-      <div class="browse-title">Ordner auswählen</div>
+      <div class="browse-title" id="browseTitle">Ordner auswählen</div>
       <button class="browse-close" onclick="closeBrowse()" title="Schließen">&#10005;</button>
     </div>
     <div class="browse-roots" id="browseRoots"></div>
@@ -617,7 +619,7 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
     <div class="browse-list" id="browseList"></div>
     <div class="browse-foot">
       <button class="btn-browse" onclick="closeBrowse()">Abbrechen</button>
-      <button class="btn-add" onclick="selectBrowse()">Diesen Ordner übernehmen</button>
+      <button class="btn-add" id="browseSelectDir" onclick="selectBrowse()">Diesen Ordner übernehmen</button>
     </div>
   </div>
 </div>
@@ -732,7 +734,11 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
       <select class="opt-input" id="modelDraftSelect" style="width:100%;padding:4px 6px;margin-bottom:4px;">
         <option value="">— kein MTP-Head —</option>
       </select>
-      <input class="opt-input" id="modelDraft" placeholder="oder eigener Pfad..." style="width:100%;">
+      <div style="display:flex;gap:6px;">
+        <input class="opt-input" id="modelDraft" placeholder="oder eigener Pfad..." style="flex:1;">
+        <button class="btn-browse" type="button" onclick="openDraftBrowse()">&#128193; Durchsuchen</button>
+        <button class="btn-browse" type="button" onclick="setDraft('')" title="Draft-Modell entfernen">&#10005;</button>
+      </div>
       <div style="font-size:0.65rem;color:var(--muted);margin-top:4px;">MTP-Head (mtp-*.gguf) für draft-mtp · kleines LLM für draft · leer für ngram</div>
     </div>
     <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;flex-wrap:wrap;">
@@ -877,9 +883,40 @@ async function removeDir(path) {
 // ── Ordner-Browser (Overlay) ─────────────────────────────────
 let browsePath = '';
 
-function openBrowse(startPath) {
+let browseMode = 'dir';  // 'dir' = Modellordner wählen, 'draft' = Draft-/MTP-Datei wählen
+
+function openBrowse(startPath, mode) {
+  browseMode = mode || 'dir';
+  document.getElementById('browseTitle').textContent =
+    browseMode === 'draft' ? 'Draft-Modell / MTP-Kopf wählen (.gguf anklicken)' : 'Ordner auswählen';
+  document.getElementById('browseSelectDir').style.display = browseMode === 'draft' ? 'none' : '';
   document.getElementById('browseOverlay').classList.add('open');
   loadBrowse(startPath || '');
+}
+
+function openDraftBrowse() {
+  const cur = document.getElementById('modelDraft').value.trim();
+  const start = cur ? cur.replace(/\/[^\/]*$/, '') : (selectedModel ? selectedModel.dir : '');
+  openBrowse(start, 'draft');
+}
+
+let draftAuto = false;  // true, wenn der Draft automatisch zum Modell gesetzt wurde
+function setDraft(path, auto) {
+  draftAuto = !!auto;
+  document.getElementById('modelDraft').value = path;
+  const sel = document.getElementById('modelDraftSelect');
+  if (path && ![...sel.options].some(o => o.value === path)) {
+    const opt = document.createElement('option');
+    opt.value = path;
+    opt.textContent = path.split('/').pop();
+    sel.appendChild(opt);
+  }
+  sel.value = path;
+  const spec = document.getElementById('specType');
+  if (!path) { if (spec.value === 'draft-mtp' || spec.value === 'draft') spec.value = 'none'; }
+  else if (path.split('/').pop().toLowerCase().startsWith('mtp-')) spec.value = 'draft-mtp';
+  else if (spec.value === 'none' || spec.value === 'draft-mtp') spec.value = 'draft';
+  updatePreview();
 }
 
 function closeBrowse() {
@@ -911,19 +948,31 @@ async function loadBrowse(path) {
   const list = document.getElementById('browseList');
   list.innerHTML = '<div class="browse-empty">Lade...</div>';
   try {
-    const r = await fetch('/api/browse?path=' + encodeURIComponent(path));
+    const r = await fetch('/api/browse?path=' + encodeURIComponent(path) + (browseMode === 'draft' ? '&files=1' : ''));
     const d = await r.json();
     if (!d.ok) { list.innerHTML = ''; const e = document.createElement('div'); e.className = 'browse-empty'; e.textContent = d.error || 'Fehler'; list.appendChild(e); return; }
     browsePath = d.path;
     document.getElementById('browsePath').textContent = d.path;
-    document.getElementById('browseInfo').textContent = d.gguf_here + ' GGUF-Datei(en) in diesem Ordner';
+    document.getElementById('browseInfo').textContent = d.gguf_here + ' GGUF-Datei(en) in diesem Ordner'
+      + (browseMode === 'draft' ? ' – Datei anklicken zum Übernehmen' : '');
     const roots = document.getElementById('browseRoots');
     roots.innerHTML = '';
     d.roots.forEach(rp => roots.appendChild(_browseBtn('browse-root', rp, rp, 0)));
     list.innerHTML = '';
     if (d.parent) list.appendChild(_browseBtn('browse-item', '\u2B06  .. (nach oben)', d.parent, 0));
     d.dirs.forEach(x => list.appendChild(_browseBtn('browse-item', '\uD83D\uDCC1  ' + x.name, d.path.replace(/\/$/, '') + '/' + x.name, x.gguf)));
-    if (!d.dirs.length) { const e = document.createElement('div'); e.className = 'browse-empty'; e.textContent = 'Keine Unterordner'; list.appendChild(e); }
+    if (browseMode === 'draft') {
+      (d.files || []).forEach(f => {
+        const full = d.path.replace(/\/$/, '') + '/' + f.name;
+        const b = document.createElement('button');
+        b.className = 'browse-item file';
+        b.textContent = '\uD83E\uDDE0  ' + f.name;
+        const c = document.createElement('span'); c.className = 'cnt'; c.textContent = f.size; b.appendChild(c);
+        b.addEventListener('click', () => { setDraft(full); closeBrowse(); });
+        list.appendChild(b);
+      });
+    }
+    if (!d.dirs.length && !(browseMode === 'draft' && (d.files || []).length)) { const e = document.createElement('div'); e.className = 'browse-empty'; e.textContent = 'Keine Unterordner'; list.appendChild(e); }
   } catch (err) {
     list.innerHTML = '';
     const e = document.createElement('div'); e.className = 'browse-empty'; e.textContent = 'Verbindungsfehler: ' + err; list.appendChild(e);
@@ -974,36 +1023,13 @@ function selectModel(m, el) {
   el.classList.add('selected');
   selectedModel = m;
   document.getElementById('btnStart').disabled = false;
-  // Auto-detect MTP head file: mtp-<modelname>.gguf in same dir
-  const dir = m.dir || '';
-  const base = m.name;
-  const mtpName = 'mtp-' + base;
-  const mtpPath = dir + '/' + mtpName;
-  // Check via a quick fetch to see if file exists is not possible client-side;
-  // instead, try to construct path and let user confirm. We probe via /api/file-exists.
-  fetch('/api/file-exists', {
+  // Passenden MTP-Kopf im Modellordner suchen (mtp-<Basisname>.gguf, Basisname = Anfang des Modellnamens)
+  fetch('/api/mtp-for-model', {
     method: 'POST', headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({path: mtpPath})
+    body: JSON.stringify({path: m.path})
   }).then(r => r.json()).then(d => {
-    if (d.exists) {
-      document.getElementById('modelDraft').value = mtpPath;
-      const sel = document.getElementById('modelDraftSelect');
-      let found = false;
-      for (const opt of sel.options) {
-        if (opt.value === mtpPath) { sel.value = mtpPath; found = true; break; }
-      }
-      if (!found) {
-        const opt = document.createElement('option');
-        opt.value = mtpPath;
-        opt.textContent = mtpName;
-        sel.appendChild(opt);
-        sel.value = mtpPath;
-      }
-      if (document.getElementById('specType').value === 'none') {
-        document.getElementById('specType').value = 'draft-mtp';
-      }
-      updatePreview();
-    }
+    if (d.path) setDraft(d.path, true);
+    else if (draftAuto) setDraft('');   // automatisch gesetzten Draft des vorigen Modells entfernen
   }).catch(() => {});
   updatePreview();
 }
@@ -2108,6 +2134,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             dirs.sort(key=str.lower)
             dirs = [{"name": n, "gguf": _count_gguf(p / n)} for n in dirs[:500]]
+            files = []
+            if parse_qs(urlparse(self.path).query).get("files", [""])[0] == "1":
+                try:
+                    with os.scandir(p) as it:
+                        for e in it:
+                            if (not e.name.startswith(".") and e.name.lower().endswith(".gguf")
+                                    and e.is_file()):
+                                mb = e.stat().st_size / 1048576
+                                files.append({"name": e.name,
+                                              "size": f"{mb/1024:.1f} GB" if mb >= 1024 else f"{mb:.0f} MB"})
+                except OSError:
+                    pass
+                files.sort(key=lambda f: f["name"].lower())
             roots = [r for r in (home, "/Volumes", "/") if os.path.isdir(r)]
             self.send_json({
                 "ok": True,
@@ -2115,6 +2154,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "parent": str(p.parent) if p.parent != p else None,
                 "dirs": dirs,
                 "gguf_here": _count_gguf(p),
+                "files": files[:500],
                 "roots": roots,
             })
 
@@ -2412,6 +2452,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with proc_lock:
                 _stop_process(egpu_process)
             self.send_json({"ok": True, "running": False})
+
+        elif self.path == "/api/mtp-for-model":
+            # passenden MTP-Kopf im Modellordner finden: mtp-<Basisname>.gguf, wobei der
+            # Modellname mit dem Basisnamen beginnt (gemma-4-26B-A4B-it-UD-Q4_K_M -> mtp-gemma-4-26B-A4B-it)
+            model = Path(body.get("path", ""))
+            best = ""
+            stem = model.name.lower()[:-5] if model.name.lower().endswith(".gguf") else model.name.lower()
+            try:
+                for f in model.parent.glob("mtp-*.gguf"):
+                    core = f.name.lower()[4:-5]
+                    if core and stem.startswith(core) and len(core) > len(Path(best).name) - 9:
+                        best = str(f)
+            except OSError:
+                pass
+            self.send_json({"path": best})
 
         elif self.path == "/api/file-exists":
             p = body.get("path", "")
