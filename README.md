@@ -120,6 +120,16 @@ python3 bagueDEV_Launcher.py         # → http://localhost:9999
 
 Der llama-server lauscht standardmäßig nur auf `127.0.0.1`. Für Zugriff aus dem LAN `"server_host": "0.0.0.0"` in `config.json` setzen – llama-server hat dann aber **keinen Passwortschutz**.
 
+**llama.cpp aktualisieren:** Die Builds stehen in `config.json` unter `llama_builds` und sind im Launcher unter „llama.cpp Build“ wählbar. Ein zweiter Build für neue Modelle (z. B. `~/llama.cpp-new`) lässt sich mit einem Befehl aktualisieren:
+
+```bash
+./update-llama.sh              # ~/llama.cpp-new auf das neueste Release
+./update-llama.sh --list       # letzte Releases anzeigen
+./update-llama.sh b12900       # bestimmtes Release
+```
+
+Das Skript sichert vorher die alten Programme und stellt bei einem fehlgeschlagenen Build den alten Stand wieder her.
+
 Der bisherige Launcher `AMD-VegaLLM.py` funktioniert weiterhin.
 
 ---
