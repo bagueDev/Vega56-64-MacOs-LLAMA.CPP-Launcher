@@ -186,9 +186,10 @@ def mac_sensors():
     data = {"ok": True, "gpu": None, "cpu_load": None}
     try:
         load1 = os.getloadavg()[0]
-        data["cpu_load"] = round(load1 / (os.cpu_count() or 1) * 100)
+        data["cpu_load"] = round(load1 / CPU_LOGICAL * 100)
     except OSError:
         pass
+    data.update(ram_usage())
     acc = _amd_accelerator()
     if not acc:
         return data
@@ -254,6 +255,66 @@ def gguf_architecture(path):
     except (OSError, ValueError, struct.error):
         return None
     return None
+
+
+_dev_cache = {"t": 0.0, "val": None}
+
+
+def amd_vulkan_device(max_age=15):
+    """Name des Vulkan-Geräts der AMD-GPU laut llama-server (z. B. 'Vulkan1'), sonst None.
+    Ohne eGPU ist Vulkan0 die Intel UHD 630 – daher nie blind Vulkan0 nehmen."""
+    now = time.monotonic()
+    if now - _dev_cache["t"] <= max_age:
+        return _dev_cache["val"]
+    val = None
+    try:
+        out = subprocess.run([LLAMA_SERVER, "--list-devices"], capture_output=True,
+                             text=True, timeout=20).stdout
+        for line in out.splitlines():
+            m = re.match(r"\s*(Vulkan\d+):\s*(.*)", line)
+            if m and re.search(r"AMD|Radeon|Vega", m.group(2), re.I):
+                val = m.group(1)
+                break
+    except Exception:
+        pass
+    _dev_cache.update(t=now, val=val)
+    return val
+
+
+def _sysctl_int(name):
+    try:
+        return int(subprocess.run(["sysctl", "-n", name], capture_output=True, text=True, timeout=3).stdout)
+    except Exception:
+        return None
+
+
+CPU_PHYSICAL = _sysctl_int("hw.physicalcpu") or os.cpu_count() or 4
+CPU_LOGICAL = _sysctl_int("hw.logicalcpu") or os.cpu_count() or 4
+
+
+def ram_usage():
+    """System-RAM (belegt/gesamt in MiB) und RAM von llama-server, macOS über vm_stat/ps."""
+    total = _sysctl_int("hw.memsize")
+    res = {"ram_total": round(total / 1048576) if total else None, "ram_used": None, "ram_llama": None}
+    try:
+        out = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=3).stdout
+        page = int(re.search(r"page size of (\d+)", out).group(1))
+        pages = {k.strip(): int(v.strip().rstrip(".")) for k, v in re.findall(r"^([^:]+):\s+(\d+\.?)$", out, re.M)}
+        # wie Aktivitätsanzeige: App-Speicher + gesperrt + komprimiert
+        used = (pages.get("Anonymous pages", 0) - pages.get("Pages purgeable", 0)
+                + pages.get("Pages wired down", 0) + pages.get("Pages occupied by compressor", 0))
+        res["ram_used"] = round(used * page / 1048576)
+    except Exception:
+        pass
+    proc = server_process
+    if proc is not None and proc.poll() is None:
+        try:
+            rss_kb = int(subprocess.run(["ps", "-o", "rss=", "-p", str(proc.pid)],
+                                        capture_output=True, text=True, timeout=3).stdout)
+            res["ram_llama"] = round(rss_kb / 1024)
+        except Exception:
+            pass
+    return res
 
 
 def egpu_running():
@@ -576,8 +637,12 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
       <input class="opt-input" id="port" value="8080" type="number">
     </div>
     <div class="opt-group">
-      <div class="opt-label">Threads</div>
-      <input class="opt-input" id="threads" value="6" type="number">
+      <div class="opt-label" title="Textgenerierung – profitiert von Hyperthreading">Threads</div>
+      <input class="opt-input" id="threads" value="__THREADS__" type="number">
+    </div>
+    <div class="opt-group">
+      <div class="opt-label" title="Prompt-Verarbeitung – am schnellsten mit physischen Kernen">Threads Batch</div>
+      <input class="opt-input" id="threadsBatch" value="__THREADS_BATCH__" type="number">
     </div>
     <div class="opt-group">
       <div class="opt-label">Cache K</div>
@@ -1011,15 +1076,15 @@ function updatePreview() {
     cmdStr = '<span>llama-server</span> --models-dir ' + modelsDir +
       ' --models-max ' + modelsMax +
       (modelsPreset ? ' --models-preset ' + modelsPreset : '') +
-      (gpuAvailable ? ' -ngl ' + ngl + ' --device Vulkan0' : ' -ngl 0') +
-      ' --ctx-size ' + ctx + ' --threads ' + threads + ' --port ' + port +
+      (gpuAvailable ? ' -ngl ' + ngl + ' --device ' + gpuDevice : ' -ngl 0 --device none') +
+      ' --ctx-size ' + ctx + ' --threads ' + threads + ' -tb ' + document.getElementById('threadsBatch').value + ' --port ' + port +
       ' --cache-type-k ' + cacheTypeK + ' --cache-type-v ' + cacheTypeV +
       ' --batch-size ' + batch + ' --ubatch-size ' + ubatch +
       ' --n-predict ' + mt + fa + mcp + moeFlags + getSamplingFlags() + reasoning;
   } else {
     cmdStr = '<span>llama-server</span> -m ' + selectedModel.name +
-      (gpuAvailable ? ' -ngl ' + ngl + ' --device Vulkan0' : ' -ngl 0') +
-      ' --ctx-size ' + ctx + ' --threads ' + threads + ' --port ' + port +
+      (gpuAvailable ? ' -ngl ' + ngl + ' --device ' + gpuDevice : ' -ngl 0 --device none') +
+      ' --ctx-size ' + ctx + ' --threads ' + threads + ' -tb ' + document.getElementById('threadsBatch').value + ' --port ' + port +
       ' --cache-type-k ' + cacheTypeK + ' --cache-type-v ' + cacheTypeV +
       ' --batch-size ' + batch + ' --ubatch-size ' + ubatch +
       ' --n-predict ' + mt + fa + mcp + ctFlag + specFlags + moeFlags + getSamplingFlags() + reasoning;
@@ -1027,7 +1092,7 @@ function updatePreview() {
   document.getElementById('cmdPreview').innerHTML = cmdStr;
 }
 
-['ctxSize','ngl','port','threads','batchSize','ubatchSize','maxTokens','specDraftNMax','nCpuMoe'].forEach(id =>
+['ctxSize','ngl','port','threads','threadsBatch','batchSize','ubatchSize','maxTokens','specDraftNMax','nCpuMoe'].forEach(id =>
   document.getElementById(id).addEventListener('input', updatePreview)
 );
 ['cacheTypeK','cacheTypeV'].forEach(id =>
@@ -1118,6 +1183,7 @@ async function startServer() {
     ngl: parseInt(document.getElementById('ngl').value),
     port: parseInt(document.getElementById('port').value),
     threads: parseInt(document.getElementById('threads').value),
+    threads_batch: parseInt(document.getElementById('threadsBatch').value),
     cache_type_k: document.getElementById('cacheTypeK').value,
     cache_type_v: document.getElementById('cacheTypeV').value,
     batch_size: parseInt(document.getElementById('batchSize').value),
@@ -1211,12 +1277,14 @@ function addLog(line) {
 
 // ── eGPU ─────────────────────────────────────────────────────
 let gpuAvailable = false;
+let gpuDevice = 'Vulkan0';
 async function pollEgpu() {
   try {
     const r = await fetch('/api/egpu/status');
     const d = await r.json();
     const was = gpuAvailable;
-    gpuAvailable = !!d.amd_gpu;
+    gpuAvailable = !!(d.amd_gpu && d.amd_device);
+    if (d.amd_device) gpuDevice = d.amd_device;
     document.getElementById('egpuDot').className = 'dot' + (d.running ? ' running' : '');
     const label = document.getElementById('egpuLabel');
     label.className = 'egpu-label' + (d.running ? ' running' : '');
@@ -1226,7 +1294,9 @@ async function pollEgpu() {
     document.getElementById('btnEgpuStop').style.display = d.running ? '' : 'none';
     const g = document.getElementById('egpuGpu');
     g.className = 'egpu-gpu' + (gpuAvailable ? ' ok' : '');
-    g.textContent = gpuAvailable ? 'AMD-GPU erkannt → Vulkan0 (MoltenVK)' : 'Keine AMD-GPU erkannt → CPU-Modus (-ngl 0)';
+    g.textContent = gpuAvailable ? 'AMD-GPU erkannt → ' + gpuDevice + ' (MoltenVK)'
+      : (d.amd_gpu ? 'AMD-GPU erkannt, aber nicht in llama-server --list-devices → CPU-Modus'
+                   : 'Keine AMD-eGPU → CPU-Modus (' + 'Intel UHD 630 wird bewusst nicht genutzt)');
     document.getElementById('egpuWarn').style.display = (gpuAvailable && !d.running) ? 'block' : 'none';
     if (was !== gpuAvailable) updatePreview();
   } catch {}
@@ -1479,6 +1549,8 @@ HTML_CHAT = r"""<!DOCTYPE html>
       <div class="sensor-card"><div class="sensor-label">Power</div><div class="sensor-value" id="senPpt">--</div></div>
       <div class="sensor-card"><div class="sensor-label">CPU Last</div><div class="sensor-value" id="senCpu">--</div></div>
       <div class="sensor-card"><div class="sensor-label">GPU Last</div><div class="sensor-value" id="senFanCpu">--</div></div>
+      <div class="sensor-card"><div class="sensor-label">RAM System</div><div class="sensor-value" id="senRam">--</div></div>
+      <div class="sensor-card"><div class="sensor-label">RAM Modell</div><div class="sensor-value" id="senRamLlama">--</div></div>
     </div>
   </div>
 
@@ -1824,6 +1896,12 @@ HTML_CHAT = r"""<!DOCTYPE html>
         ['senGpu','senJunc','senFan','senPpt','senFanCpu'].forEach(id => set(id, '--'));
         set('senGpu', 'keine eGPU');
       }
+      const gb = mb => (mb / 1024).toFixed(1);
+      if (d.ram_used != null && d.ram_total) {
+        const pct = Math.round(d.ram_used / d.ram_total * 100);
+        set('senRam', gb(d.ram_used) + ' / ' + gb(d.ram_total) + ' GB', pct > 90 ? 'hot' : pct < 50 ? 'cool' : '');
+      } else set('senRam', '--');
+      set('senRamLlama', d.ram_llama != null ? gb(d.ram_llama) + ' GB' : '--');
       set('senCpu', d.cpu_load != null ? d.cpu_load + ' %' : '--',
           d.cpu_load != null && d.cpu_load > 90 ? 'hot' : d.cpu_load != null && d.cpu_load < 30 ? 'cool' : '');
     } catch {}
@@ -1967,7 +2045,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
 
         if path == "/":
-            body = HTML_LAUNCHER.encode()
+            body = (HTML_LAUNCHER.replace("__THREADS_BATCH__", str(CPU_PHYSICAL))
+                    .replace("__THREADS__", str(CPU_LOGICAL)).encode())
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", len(body))
@@ -2087,6 +2166,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "running": egpu_running(),
                 "binary": os.path.isfile(EGPU_ALIVE_BIN),
                 "amd_gpu": has_amd_gpu(),
+                "amd_device": amd_vulkan_device() if has_amd_gpu() else None,
             })
 
         elif path == "/api/logs":
@@ -2134,9 +2214,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 cache_type_k = cache_type_v = "f16"
             flash_attn = body.get("flash_attn", False)
             # GPU-Erkennung: mit AMD-eGPU auf Vulkan0 (MoltenVK) auslagern, sonst reiner CPU-Modus
-            gpu_available = has_amd_gpu(max_age=0)
+            # Vega über ihren Namen in --list-devices wählen; ohne eGPU nur CPU (die Intel UHD 630
+            # ist laut Messung in jeder Kombination langsamer als die CPU und kann kein Flash Attention).
+            amd_dev = amd_vulkan_device(max_age=0) if has_amd_gpu(max_age=0) else None
+            gpu_available = amd_dev is not None
             ngl = body.get("ngl", 99) if gpu_available else 0
-            device_flag = ["--device", "Vulkan0"] if gpu_available else []
+            device_flag = ["--device", amd_dev] if gpu_available else ["--device", "none"]
+            threads = body.get("threads", CPU_LOGICAL)
+            threads_batch = body.get("threads_batch", CPU_PHYSICAL)
             batch_size = body.get("batch_size", 512)
             ubatch_size = body.get("ubatch_size", 64)
             mcp_proxy = body.get("mcp_proxy", False)
@@ -2192,7 +2277,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 cmd += [
                     "-ngl",           str(ngl),
                     "--ctx-size",     str(body.get("ctx_size", 4096)),
-                    "--threads",      str(body.get("threads", 6)),
+                    "--threads",      str(threads),
+                    "--threads-batch", str(threads_batch),
                     "--port",         str(SERVER_PORT),
                     "--host",         SERVER_HOST,
                     "--cache-type-k", cache_type_k,
@@ -2210,7 +2296,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "-m",             body["model"],
                     "-ngl",           str(ngl),
                     "--ctx-size",     str(body.get("ctx_size", 4096)),
-                    "--threads",      str(body.get("threads", 6)),
+                    "--threads",      str(threads),
+                    "--threads-batch", str(threads_batch),
                     "--port",         str(SERVER_PORT),
                     "--host",         SERVER_HOST,
                     "--cache-type-k", cache_type_k,
@@ -2277,8 +2364,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_json({"ok": False, "error": "llama-server nicht gefunden: " + LLAMA_SERVER}, 500)
                 return
             log_pending.clear()
-            log_pending.append("GPU: " + ("AMD erkannt → --device Vulkan0" if gpu_available
-                                          else "keine AMD-GPU → CPU-Modus (-ngl 0)"))
+            log_pending.append("GPU: " + ("AMD erkannt → --device " + amd_dev if gpu_available
+                                          else "keine AMD-eGPU → CPU-Modus (--device none, -ngl 0)"))
             if force_f16:
                 log_pending.append("Architektur " + (arch or "gemma") + " → KV-Cache auf f16 gesetzt "
                                    "(q4_0/q8_0 liefert bei Gemma unbrauchbare Antworten).")

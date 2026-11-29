@@ -9,6 +9,11 @@
 - **Sensoren** im Chat aus den AMD-Treiberwerten (`ioreg` PerformanceStatistics): GPU-Temperatur, Lüfter, Leistung, VRAM, GPU-Last; dazu CPU-Last
 - **`config.example.json`** für den Mac; ohne `config.json` gelten Standardpfade (`~/llama.cpp`, `~/AI_Models`, `./egpu-alive`)
 
+- **RAM-Anzeige** im Chat: System-RAM (belegt/gesamt) und RAM des Modells (llama-server)
+- **Threads getrennt:** `--threads` (Generierung, Standard = logische Kerne) und `--threads-batch` (Prompt, Standard = physische Kerne). Gemessen auf i7-8700B: 12 Threads 3,6 tok/s statt 3,0 bei 6; Prompt mit 6 Threads 23,6 statt 21,4 tok/s
+- **CPU-Modus explizit** mit `--device none`: Die Intel UHD 630 war in jeder Messung langsamer als die CPU (Prompt 5–11 statt 24 tok/s) und stürzt mit Flash Attention ab
+- **Vega über den Namen wählen** (`llama-server --list-devices`) statt fest `Vulkan0` – ohne eGPU ist `Vulkan0` die Intel UHD 630
+
 ### Unterschiede zu V.I.N.CENT
 - llama-server lauscht standardmäßig auf `127.0.0.1` statt `0.0.0.0` (einstellbar über `server_host`)
 - Flash Attention standardmäßig aus, Flag `--flash-attn on` (llama.cpp v0.6.0)
