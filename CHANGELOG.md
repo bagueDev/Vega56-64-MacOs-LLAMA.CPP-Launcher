@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.3.0] - 29 Nov 2026
+
+### Added
+- **Flash Attention** - `-fa on` Toggle für Flash Attention (default: deaktiviert, Vulkan-kompatibel)
+- **GPU Auto-Detection** - Automatische Erkennung ob eine AMD/Radeon GPU vorhanden ist (macOS via `system_profiler`, Linux via PCI Vendor-ID `0x1002`). Ohne GPU: `-ngl 0`, kein `--device Vulkan0`
+
+### Changed
+- **llama.cpp b9010 → v0.6.0 (b11429)** - Remote von `ggerganov/llama.cpp` auf `ggml-org/llama.cpp` umgestellt, neu gebaut mit `GGML_VULKAN=ON` (ggml v0.26.0)
+- **MoltenVK 1.4.0 → 1.4.2** - AMD subgroup Fix (64→32), reversed-depth viewport Emulation für AMD Mac GPUs
+- **`--no-warmup` entfernt** - llama-server führt wieder den Standard-Warmup aus
+- **Default Modell-Pfad** - `DEFAULT_MODELS` jetzt `~/AI_Models` statt fest verdrahtetem Volume
+- **`AMD-VegaLLM.py` ist wieder die Hauptdatei** - `AMD-VegaLLM_v1_2.py` entfernt (Inhalt übernommen)
+- **README** - Voraussetzungen und Build-Anleitung auf v0.6.0 (b11429) aktualisiert, `start_last.py` → `AMD-VegaLLM.py`
+
+### Verified
+- `llama-server --version` → `0.6.0-dev (build 11429)`
+- `--list-devices` → `Vulkan0: AMD Radeon RX Vega 56 (8176 MiB)` sichtbar
+- Launcher-Flags (`--jinja`, `--webui-mcp-proxy`, `--cache-type-k/v`) weiter gültig
+
+---
+
 ## [1.2.0] - 11 Juli 2026
 
 ### Added

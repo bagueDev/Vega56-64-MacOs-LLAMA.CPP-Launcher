@@ -10,6 +10,7 @@ import http.server
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 import webbrowser
@@ -20,7 +21,7 @@ from pathlib import Path
 LLAMA_CPP_DIR = str(Path.home() / "llama.cpp")
 LLAMA_SERVER = str(Path.home() / "llama.cpp/build/bin/llama-server")
 EGPU_ALIVE_BIN = str(Path.home() / "egpu-alive")
-DEFAULT_MODELS = "/AI_Models"
+DEFAULT_MODELS = str(Path.home() / "AI_Models")
 LAUNCHER_PORT = 9999
 SERVER_PORT = 8080
 # ──────────────────────────────────────────────────────────────
@@ -30,6 +31,28 @@ egpu_process = None
 models_dirs = [DEFAULT_MODELS]
 server_lock = threading.Lock()
 log_buffer = deque(maxlen=500)
+
+
+def has_amd_gpu():
+    """Prueft ob AMD/Radeon GPU im System vorhanden ist (macOS + Linux)."""
+    if sys.platform == "darwin":
+        try:
+            result = subprocess.run(
+                ["system_profiler", "SPDisplaysDataType"],
+                capture_output=True, text=True, timeout=5,
+            )
+            return "AMD" in result.stdout or "Radeon" in result.stdout
+        except Exception:
+            return False
+    # Linux: PCI Vendor-ID 0x1002 = AMD/ATI
+    for vendor_file in Path("/sys/class/drm").glob("card*/device/vendor"):
+        try:
+            if vendor_file.read_text().strip().lower() == "0x1002":
+                return True
+        except OSError:
+            continue
+    return False
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # HTML LAUNCHER
@@ -152,7 +175,18 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   .no-models{text-align:center;padding:20px;color:var(--muted);font-size:0.8rem;}
    .warning{font-size:0.68rem;color:var(--accent);background:rgba(255,107,53,.08);
             border:1px solid rgba(255,107,53,.2);border-radius:5px;padding:8px 12px;margin-bottom:10px;}
-   .dev-credit{font-family:var(--sans);font-size:1.2rem;font-weight:600;color:var(--accent);letter-spacing:-0.01em;margin-top:8px;text-align:center;}
+    .dev-credit{font-family:var(--sans);font-size:1.2rem;font-weight:600;color:var(--accent);letter-spacing:-0.01em;margin-top:8px;text-align:center;}
+   .preset-row{display:flex;gap:8px;margin-bottom:14px;}
+   .btn-preset{flex:1;background:var(--bg);border:1px solid var(--border);border-radius:6px;
+                padding:10px 8px;font-family:var(--mono);font-size:0.72rem;color:var(--muted);
+                cursor:pointer;text-align:center;transition:all .2s;letter-spacing:.03em;}
+   .btn-preset:hover{border-color:var(--muted);color:var(--text);}
+   .btn-preset.active{border-color:var(--accent);color:var(--accent);background:rgba(255,107,53,.06);}
+    .btn-preset .preset-icon{font-size:1.1rem;display:block;margin-bottom:4px;}
+   .toggle-row{display:flex;gap:16px;grid-column:1/-1;margin-top:4px;}
+   .toggle-label{display:flex;align-items:center;gap:6px;font-size:0.72rem;color:var(--muted);cursor:pointer;user-select:none;}
+   .toggle-label:hover{color:var(--text);}
+   .toggle-label input[type=checkbox]{accent-color:var(--accent);width:14px;height:14px;cursor:pointer;}
 </style>
 </head>
 <body>
@@ -190,10 +224,15 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   <div class="model-list" id="modelList">
     <div class="no-models">Lade Modelle...</div>
   </div>
+  <div class="preset-row">
+    <button class="btn-preset" onclick="applyPreset('code')"><span class="preset-icon">&lt;/&gt;</span>Code</button>
+    <button class="btn-preset active" onclick="applyPreset('chat')"><span class="preset-icon">&#9993;</span>Chat</button>
+    <button class="btn-preset" onclick="applyPreset('kreativ')"><span class="preset-icon">&#9733;</span>Kreativ</button>
+  </div>
   <div class="options">
     <div class="opt-group">
       <div class="opt-label">Kontext</div>
-      <input class="opt-input" id="ctxSize" value="4096" type="number" step="512">
+      <input class="opt-input" id="ctxSize" value="16384" type="number" step="512">
     </div>
     <div class="opt-group">
       <div class="opt-label">GPU Layers</div>
@@ -220,6 +259,49 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
         <option value="phi3">phi3 — Phi-3 / 3.5</option>
         <option value="zephyr">zephyr — Zephyr</option>
       </select>
+    </div>
+    <div class="opt-group">
+      <div class="opt-label">KV Cache</div>
+      <select class="opt-select" id="kvCache">
+        <option value="q4_0">q4_0 — Klein, spart VRAM</option>
+        <option value="q8_0">q8_0 — Balanced</option>
+        <option value="f16" selected>f16 — Präzise (empfohlen)</option>
+        <option value="f32">f32 — Volle Genauigkeit</option>
+      </select>
+    </div>
+    <div class="opt-group">
+      <div class="opt-label">Max Tokens</div>
+      <input class="opt-input" id="maxTokens" value="2048" type="number" step="256" min="1">
+    </div>
+    <div class="opt-group">
+      <div class="opt-label">Temperature</div>
+      <input class="opt-input" id="temperature" value="0.7" type="number" step="0.1" min="0" max="2">
+    </div>
+    <div class="opt-group">
+      <div class="opt-label">Top K</div>
+      <input class="opt-input" id="topK" value="40" type="number" step="1" min="1" max="200">
+    </div>
+    <div class="opt-group">
+      <div class="opt-label">Repeat Penalty</div>
+      <input class="opt-input" id="repeatPenalty" value="1.0" type="number" step="0.05" min="1" max="2">
+    </div>
+    <div class="opt-group">
+      <div class="opt-label">Batch Size (-b)</div>
+      <input class="opt-input" id="batchSize" value="512" type="number" step="64" min="64">
+    </div>
+    <div class="opt-group">
+      <div class="opt-label">uBatch (-ub)</div>
+      <input class="opt-input" id="ubatchSize" value="512" type="number" step="64" min="64">
+    </div>
+    <div class="opt-group" style="grid-column:1/-1">
+      <div class="opt-label">Extra Flags</div>
+      <input class="opt-input" id="extraFlags" placeholder="z.B. --slot --flash-attn --verbose" style="font-size:0.7rem">
+    </div>
+    <div class="toggle-row">
+      <label class="toggle-label"><input type="checkbox" id="optJinja" checked> --jinja</label>
+      <label class="toggle-label"><input type="checkbox" id="optMcp" checked> --webui-mcp-proxy</label>
+      <label class="toggle-label"><input type="checkbox" id="optFlashAttn"> -fa on</label>
+      <label class="toggle-label"><input type="checkbox" id="optNoKvOffload"> --no-kv-offload</label>
     </div>
   </div>
   <div class="cmd-preview" id="cmdPreview">← Modell wählen</div>
@@ -389,15 +471,55 @@ function updatePreview() {
   const port = document.getElementById('port').value;
   const threads = document.getElementById('threads').value;
   const tpl = document.getElementById('chatTemplate').value;
-  document.getElementById('cmdPreview').innerHTML =
-    '<span>llama-server</span> -m ' + selectedModel.name +
+  const kv = document.getElementById('kvCache').value;
+  const mt = document.getElementById('maxTokens').value;
+  const ef = document.getElementById('extraFlags').value.trim();
+  const temp = document.getElementById('temperature').value;
+  const topk = document.getElementById('topK').value;
+  const rp = document.getElementById('repeatPenalty').value;
+  const batchSz = document.getElementById('batchSize').value;
+  const ubatchSz = document.getElementById('ubatchSize').value;
+  const noKvOff = document.getElementById('optNoKvOffload').checked;
+  const flashAttn = document.getElementById('optFlashAttn').checked;
+  const jinja = document.getElementById('optJinja').checked;
+  const mcp = document.getElementById('optMcp').checked;
+  let cmd = '<span>llama-server</span> -m ' + selectedModel.name +
     ' -ngl ' + ngl + ' --device Vulkan0' +
     ' --ctx-size ' + ctx + ' --threads ' + threads + ' --port ' + port +
-    ' --chat-template ' + tpl;
+    ' --cache-type-k ' + kv + ' --cache-type-v ' + kv +
+    ' -n ' + mt +
+    ' --batch-size ' + batchSz + ' --ubatch-size ' + ubatchSz;
+  if (jinja) cmd += ' --jinja';
+  if (mcp) cmd += ' --webui-mcp-proxy';
+  if (noKvOff) cmd += ' --no-kv-offload';
+  if (flashAttn) cmd += ' -fa on';
+  if (tpl !== 'auto') cmd += ' --chat-template ' + tpl;
+  cmd += ' <span style="color:var(--muted)"># sampling: temp=' + temp + ' top_k=' + topk + ' repeat_penalty=' + rp + '</span>';
+  if (ef) cmd += ' ' + ef;
+  document.getElementById('cmdPreview').innerHTML = cmd;
 }
 
-['ctxSize','ngl','port','threads','chatTemplate'].forEach(id =>
+function applyPreset(name) {
+  const presets = {
+    code:    { temperature: 0.2, topK: 30,  repeatPenalty: 1.15, maxTokens: 4096 },
+    chat:    { temperature: 0.7, topK: 40,  repeatPenalty: 1.0,  maxTokens: 2048 },
+    kreativ: { temperature: 1.1, topK: 60,  repeatPenalty: 1.0,  maxTokens: 2048 }
+  };
+  const p = presets[name]; if (!p) return;
+  document.getElementById('temperature').value = p.temperature;
+  document.getElementById('topK').value = p.topK;
+  document.getElementById('repeatPenalty').value = p.repeatPenalty;
+  document.getElementById('maxTokens').value = p.maxTokens;
+  document.querySelectorAll('.btn-preset').forEach(b => b.classList.remove('active'));
+  event.currentTarget.classList.add('active');
+  updatePreview();
+}
+
+['ctxSize','ngl','port','threads','chatTemplate','kvCache','maxTokens','extraFlags','temperature','topK','repeatPenalty','batchSize','ubatchSize'].forEach(id =>
   document.getElementById(id).addEventListener('input', updatePreview)
+);
+['optJinja','optMcp','optNoKvOffload','optFlashAttn'].forEach(id =>
+  document.getElementById(id).addEventListener('change', updatePreview)
 );
 
 // ── Server ───────────────────────────────────────────────────
@@ -413,6 +535,18 @@ async function startServer() {
     port: parseInt(document.getElementById('port').value),
     threads: parseInt(document.getElementById('threads').value),
     chat_template: document.getElementById('chatTemplate').value,
+    cache_type: document.getElementById('kvCache').value,
+    max_tokens: parseInt(document.getElementById('maxTokens').value) || 2048,
+    extra_flags: document.getElementById('extraFlags').value.trim(),
+    temperature: parseFloat(document.getElementById('temperature').value) || 0.7,
+    top_k: parseInt(document.getElementById('topK').value) || 40,
+    repeat_penalty: parseFloat(document.getElementById('repeatPenalty').value) || 1.0,
+    jinja: document.getElementById('optJinja').checked,
+    mcp_proxy: document.getElementById('optMcp').checked,
+    batch_size: parseInt(document.getElementById('batchSize').value) || 512,
+    ubatch_size: parseInt(document.getElementById('ubatchSize').value) || 512,
+    no_kv_offload: document.getElementById('optNoKvOffload').checked,
+    flash_attn: document.getElementById('optFlashAttn').checked,
   };
   try {
     const r = await fetch('/api/start', {
@@ -484,7 +618,12 @@ function addLog(line) {
 function openChat() {
   const port = document.getElementById('port').value;
   const ctx = document.getElementById('ctxSize').value;
-  window.location.href = '/chat?port=' + port + '&ctx=' + ctx;
+  const mt = document.getElementById('maxTokens').value;
+  const temp = document.getElementById('temperature').value;
+  const topk = document.getElementById('topK').value;
+  const rp = document.getElementById('repeatPenalty').value;
+  window.open('/chat?port=' + port + '&ctx=' + ctx + '&max_tokens=' + mt +
+    '&temperature=' + temp + '&top_k=' + topk + '&repeat_penalty=' + rp, '_blank');
 }
 
 function openLlamaChat() {
@@ -731,6 +870,10 @@ HTML_CHAT = r"""<!DOCTYPE html>
   const params = new URLSearchParams(window.location.search);
   const SERVER_PORT = params.get('port') || 8080;
   const SERVER_CTX = parseInt(params.get('ctx')) || 4096;
+  const SERVER_MAX_TOKENS = parseInt(params.get('max_tokens')) || 2048;
+  const SERVER_TEMPERATURE = parseFloat(params.get('temperature')) || 0.7;
+  const SERVER_TOP_K = parseInt(params.get('top_k')) || 40;
+  const SERVER_REPEAT_PENALTY = parseFloat(params.get('repeat_penalty')) || 1.0;
   const SERVER_URL  = 'http://localhost:' + SERVER_PORT;
   let messages = [], totalPromptTokens = 0, totalCompletionTokens = 0;
   let ctxLimit = 4096, isConnected = false;
@@ -959,7 +1102,13 @@ HTML_CHAT = r"""<!DOCTYPE html>
     try {
       const r = await fetch(SERVER_URL + '/v1/chat/completions', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({model: 'local', messages: apiMsgs, stream: true, max_tokens: 2048})
+        body: JSON.stringify({
+          model: 'local', messages: apiMsgs, stream: true,
+          max_tokens: SERVER_MAX_TOKENS,
+          temperature: SERVER_TEMPERATURE,
+          top_k: SERVER_TOP_K,
+          repeat_penalty: SERVER_REPEAT_PENALTY
+        })
       });
       const reader = r.body.getReader(), decoder = new TextDecoder();
       while (true) {
@@ -1168,14 +1317,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     proc.wait(timeout=5)
                 port = body.get("port", 8080)
                 tpl = body.get("chat_template", "auto")
+                cache_type = body.get("cache_type", "f16")
+                max_tokens = body.get("max_tokens", 2048)
+                extra_flags = body.get("extra_flags", "").strip()
+                # Gemma 4 requires f16 KV cache - override user selection
+                model_name = Path(body.get("model", "")).stem.lower()
+                if "gemma" in model_name:
+                    cache_type = "f16"
+            # GPU Auto-Detection: pruefe ob AMD GPU vorhanden ist
+            gpu_available = has_amd_gpu()
+            ngl_val = body.get("ngl", 99)
+            if not gpu_available:
+                ngl_val = 0
             cmd = [
                 LLAMA_SERVER,
                 "-m",
                 body["model"],
                 "-ngl",
-                str(body.get("ngl", 99)),
-                "--device",
-                "Vulkan0",
+                str(ngl_val),
+            ]
+            if gpu_available:
+                cmd += ["--device", "Vulkan0"]
+            cmd += [
                 "--ctx-size",
                 str(body.get("ctx_size", 4096)),
                 "--threads",
@@ -1185,16 +1348,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "--host",
                 "0.0.0.0",
                 "--cache-type-k",
-                "f16",
+                cache_type,
                 "--cache-type-v",
-                "f16",
-                "--jinja",
-                "--no-warmup",
-                "--webui-mcp-proxy",
+                cache_type,
+                "-n",
+                str(max_tokens),
+                "--batch-size",
+                str(body.get("batch_size", 512)),
+                "--ubatch-size",
+                str(body.get("ubatch_size", 512)),
             ]
+            # Optional flags from UI toggles
+            if body.get("jinja", True):
+                cmd.append("--jinja")
+            if body.get("mcp_proxy", True):
+                cmd.append("--webui-mcp-proxy")
+            if body.get("no_kv_offload", False):
+                cmd.append("--no-kv-offload")
+            if body.get("flash_attn", False):
+                cmd.append("-fa")
+                cmd.append("on")
             # Only add --chat-template if not auto (auto = let llama.cpp read from GGUF)
             if tpl and tpl != "auto":
                 cmd += ["--chat-template", tpl]
+            # Add extra flags (all flags allowed for testing)
+            if extra_flags:
+                cmd += extra_flags.split()
             try:
                 new_proc = subprocess.Popen(
                     cmd,

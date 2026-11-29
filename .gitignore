@@ -1,0 +1,33 @@
+# --- Private / lokale Daten ---
+config.json
+*.env
+.env*
+.chroma/
+*.sqlite3
+logs/
+*.log
+
+# --- Backups & Kopien ---
+*_bak.py
+*_bak.*
+* Kopie*
+*.bak
+*.orig
+
+# --- Große Binaries (gehören in GitHub Releases) ---
+llama-server-mcp
+
+# --- Office-Dokumente (Metadaten enthalten Namen) ---
+*.docx
+~$*
+
+# --- Python / Tools ---
+__pycache__/
+*.py[cod]
+.ruff_cache/
+.venv/
+venv/
+
+# --- macOS ---
+.DS_Store
+._*

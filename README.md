@@ -10,7 +10,7 @@
 ![AMD Vega](https://img.shields.io/badge/AMD-RX_Vega_56/64-purple?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.10+-blue?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
-![v1.1](https://img.shields.io/badge/Version-1.1-green?style=flat-square)
+![v1.3](https://img.shields.io/badge/Version-1.3-green?style=flat-square)
 
 **Web-basierter Launcher für llama.cpp mit eGPU Support**
 
@@ -90,9 +90,9 @@ Die Anzahl der **GPU Layers** bestimmt, wie viel vom Modell auf der GPU läuft:
 
 > **Empfehlung**: Starte mit `20` und erhöhe schrittweise bis `35`. Wenn Out-of-Memory → reduzieren.
 
-> > **⚠️ Thermische Warnung**: Vega 56/64 erreicht bei Vollast (besonders unter Linux) Junction-Temps von **110°C**. Dies kann zu Abstürzen führen. egpu-alive verlängert die Zeit, aber das Problem bleibt bestehen.Alternativ: GPU Layers reduzieren oder bessere Kühlung sicherstellen.
+> > **⚠️ Thermische Warnung**: Vega 56/64 erreicht bei Volllast (besonders unter Linux) Junction-Temps von **110°C**. Dies kann zu Abstürzen führen. egpu-alive verlängert die Zeit, aber das Problem bleibt bestehen.Alternativ: GPU Layers reduzieren oder bessere Kühlung sicherstellen.
 
-> **Lösung unter Linux**: Das Powerlimit auf **145 Watt** reduzieren (z.B. via LACT TOOL`). Dies sorgt für stabile Laufzeiten bei gleichzeitig guter Performance. Da ich das am Mac nicht mehr testen kann, müsstet Ihr mal suchen ob es mittlerweile eine alternatives Tool vür Mac Os Intel existiert.  Alternativ: GPU Layers reduzieren oder bessere Kühlung sicherstellen.
+> **Lösung unter Linux**: Das Powerlimit auf **145 Watt** reduzieren (z.B. via LACT TOOL`). Dies sorgt für stabile Laufzeiten bei gleichzeitig guter Performance. Da ich das am Mac nicht mehr testen kann, müsstet Ihr mal suchen ob es mittlerweile eine alternatives Tool für macOS Intel existiert.  Alternativ: GPU Layers reduzieren oder bessere Kühlung sicherstellen.
 
 
 ---
@@ -102,7 +102,7 @@ Die Anzahl der **GPU Layers** bestimmt, wie viel vom Modell auf der GPU läuft:
 ### 1. Voraussetzungen
 
 - **Mac OS Intel mit AMD Vega 56/64** (aktuell) **ODER** macOS mit AMD eGPU
-- [llama.cpp](https://github.com/ggml-org/llama.cpp) **b9010+** (gebaut mit `cmake -DGGML_VULKAN=ON ..`)
+- [llama.cpp](https://github.com/ggml-org/llama.cpp) **v0.6.0 (b11429)** (gebaut mit `cmake -DGGML_VULKAN=ON ..`)
 - **egpu-alive** – **Bereits kompiliert im Projektordner!** (macOS Binary: `./egpu-alive`)
 - Python 3.10+
 
@@ -113,20 +113,20 @@ Die Anzahl der **GPU Layers** bestimmt, wie viel vom Modell auf der GPU läuft:
 git clone https://github.com/bagueDev/Vega56-64-MacOs-LLAMA.CPP-Launcher.git
 cd Vega56-64-MacOs-LLAMA.CPP-Launcher
 
-# Oder einfach start_last.py direkt nutzen
-python3 start_last.py
+# Launcher starten
+python3 AMD-VegaLLM.py
 ```
 
-### 3. llama.cpp herunterladen & kompilieren (Empfohlen: b9010)
+### 3. llama.cpp herunterladen & kompilieren (Empfohlen: v0.6.0 / b11429)
 
 ```bash
 # Repository klonen
 git clone https://github.com/ggml-org/llama.cpp.git ~/llama.cpp
 cd ~/llama.cpp
 
-# Neueste Version (b9010) auswählen
+# Getestete Version (b11429) auswählen
 git fetch --tags
-git checkout b9010
+git checkout b11429
 
 # Kompilieren mit Vulkan-Support
 mkdir -p build && cd build
@@ -198,7 +198,7 @@ egpu-alive ist ein Hilfsprogramm für macOS/Linux, das verhindert, dass **eGPUs 
 - **Verhindert Sleep/Idle**: Hält die eGPU aktiv
 - **Überwacht Verbindung**: Prüft, ob die eGPU noch erreichbar ist
 
-> **Wichtig für Vega 56/64**: eGPU-Verbindungen können bei Vollast abbrechen. egpu-alive hält die Verbindung aktiv. Ohne es: Risiko von Disconnects. Mit es: Stabile Inference.
+> **Wichtig für Vega 56/64**: eGPU-Verbindungen können bei Volllast abbrechen. egpu-alive hält die Verbindung aktiv. Ohne es: Risiko von Disconnects. Mit es: Stabile Inference.
 
 **Im Projektordner bereits enthalten:**
 - ✅ `egpu-alive` – Kompilierte Binary (macOS Swift)
@@ -217,7 +217,7 @@ cd /Verzeichnis
 
 ### 5. Konfiguration
 
-Bearbeite die Konstanten am Anfang von `start_last.py`:
+Bearbeite die Konstanten am Anfang von `AMD-VegaLLM.py`:
 
 ```python
 LLAMA_CPP_DIR   = str(Path.home() / "llama.cpp")
@@ -228,10 +228,10 @@ LAUNCHER_PORT   = 9999
 SERVER_PORT     = 8080
 ```
 
-### 5. Starten
+### 6. Starten
 
 ```bash
-python3 start_last.py
+python3 AMD-VegaLLM.py
 ```
 
 Der Browser öffnet sich automatisch auf `http://localhost:9999`.
