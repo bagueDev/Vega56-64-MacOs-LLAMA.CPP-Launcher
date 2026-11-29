@@ -19,7 +19,7 @@
 
 - **Stopp-Knopf im Chat:** Während die Antwort läuft, wird „Senden“ zu „■ Stopp“. Abbrechen trennt die Verbindung, llama-server hört sofort auf zu rechnen; der bisherige Text bleibt stehen und zählt zum Verlauf. Stoppt auch eine laufende Sprachausgabe
 - **Sprachausgabe mit macOS-Stimmen** (`say`, offline, ohne Installation): deutsche und englische Systemstimmen, Enhanced-Stimmen zuerst, Auswahl wird gespeichert. Kokoro-Stimmen erscheinen zusätzlich, wenn ein Kokoro-Server auf Port 7865 läuft
-- Der MCP-Server V.I.N.C.E.N.T. wird nicht portiert; die Option „MCP Proxy“ (Funktion von llama-server) bleibt
+- Der MCP-Server V.I.N.C.E.N.T. wird nicht portiert. Die Option „MCP Proxy“ bleibt: Damit verbindet sich die llama.cpp-WebUI mit einem MCP-Server, vorgesehen ist [V.I.N.C.E.N.T.](https://github.com/bagueDev/V.I.N.CENT)
 
 ### Unterschiede zu V.I.N.CENT
 - llama-server lauscht standardmäßig auf `127.0.0.1` statt `0.0.0.0` (einstellbar über `server_host`)
