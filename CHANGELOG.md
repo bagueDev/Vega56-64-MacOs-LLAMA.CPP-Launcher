@@ -23,7 +23,7 @@
 
 ### Unterschiede zu V.I.N.CENT
 - llama-server lauscht standardmäßig auf `127.0.0.1` statt `0.0.0.0` (einstellbar über `server_host`)
-- Flash Attention standardmäßig aus, Flag `--flash-attn on` (llama.cpp v0.6.0)
+- **Flash Attention als Auswahl auto / an / aus** statt Checkbox (Standard `auto`). Die alte Checkbox schickte bei „aus“ gar kein Flag, llama-server nahm dann `auto`. Bei „aus“ mit quantisiertem Cache V stellt der Launcher V auf `f16` und schreibt das ins Log – sonst bricht llama-server ab („quantized V cache requires flash_attn“). Auf der CPU gemessen: kaum Tempounterschied (Prompt +3 %, Antwort gleich)
 - Gemma erzwingt KV-Cache `f16` – erkannt über `general.architecture` im GGUF, damit auch Finetunes wie `NVIDIA-Nemotron-3.5-Bolt-E4B` (intern `gemma4`) erfasst werden. Mit `q4_0` lieferten sie nur Zeichensalat.
 
 ### Behoben (gegenüber V.I.N.CENT 1.9.0)

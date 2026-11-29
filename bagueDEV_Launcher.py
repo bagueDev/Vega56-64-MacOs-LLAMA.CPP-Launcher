@@ -160,6 +160,12 @@ log_buffer = deque(maxlen=500)
 log_pending = deque(maxlen=200)
 
 
+def _note(msg):
+    """Hinweis des Launchers: in die Live-Anzeige und ins gespeicherte Log (/api/logs)."""
+    log_buffer.append(msg)
+    log_pending.append(msg)
+
+
 def _drain_stderr(proc):
     try:
         for raw in iter(proc.stderr.readline, b""):
@@ -809,9 +815,13 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
       <div class="opt-label">Max Tokens</div>
       <input class="opt-input" id="maxTokens" value="2048" type="number" step="512">
     </div>
-    <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;">
-      <input type="checkbox" id="flashAttn" style="width:16px;height:16px;cursor:pointer;">
-      <span style="font-size:0.7rem;color:var(--muted);">Flash Attn</span>
+    <div class="opt-group">
+      <div class="opt-label" title="auto = llama.cpp entscheidet je nach Gerät. Quantisierter Cache V (q4_0/q5_0/q8_0) braucht Flash Attention.">Flash Attn</div>
+      <select class="opt-input" id="flashAttn" style="cursor:pointer;">
+        <option value="auto" selected>auto</option>
+        <option value="on">an</option>
+        <option value="off">aus</option>
+      </select>
     </div>
     <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;">
       <input type="checkbox" id="mcpProxy" style="width:16px;height:16px;cursor:pointer;">
@@ -1208,7 +1218,7 @@ function updatePreview() {
   const batch = document.getElementById('batchSize').value;
   const ubatch = document.getElementById('ubatchSize').value;
   const mt = document.getElementById('maxTokens').value;
-  const fa = document.getElementById('flashAttn').checked ? ' --flash-attn on' : '';
+  const fa = ' --flash-attn ' + document.getElementById('flashAttn').value;
   const mcp = document.getElementById('mcpProxy').checked ? ' --webui-mcp-proxy' : '';
   const reasoning = ' --reasoning-format ' + document.getElementById('reasoning').value;
   const ct = document.querySelector('input[name="chatTemplate"]:checked');
@@ -1349,7 +1359,7 @@ async function startServer() {
     batch_size: parseInt(document.getElementById('batchSize').value),
     ubatch_size: parseInt(document.getElementById('ubatchSize').value),
     max_tokens: parseInt(document.getElementById('maxTokens').value),
-    flash_attn: document.getElementById('flashAttn').checked,
+    flash_attn: document.getElementById('flashAttn').value,
     mcp_proxy: document.getElementById('mcpProxy').checked,
     use_jinja: document.getElementById('useJinja').checked,
     chat_template: document.querySelector('input[name="chatTemplate"]:checked')?.value || '',
@@ -2471,7 +2481,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             force_f16 = (arch or "").startswith("gemma") or "gemma" in Path(model_path).name.lower()
             if force_f16 and (cache_type_k != "f16" or cache_type_v != "f16"):
                 cache_type_k = cache_type_v = "f16"
-            flash_attn = body.get("flash_attn", False)
+            # Flash Attention: "auto" | "on" | "off" (alte Clients schicken true/false)
+            flash_attn = body.get("flash_attn", "auto")
+            if flash_attn is True:
+                flash_attn = "on"
+            elif flash_attn is False or flash_attn not in ("auto", "on", "off"):
+                flash_attn = "auto"
+            # Quantisierter V-Cache geht in llama.cpp nur mit Flash Attention
+            # ("quantized V cache requires flash_attn") -> bei "aus" V auf f16 stellen statt Startabbruch
+            fa_fixed_v = flash_attn == "off" and cache_type_v != "f16"
+            if fa_fixed_v:
+                cache_type_v = "f16"
             # GPU-Erkennung: mit AMD-eGPU auf Vulkan0 (MoltenVK) auslagern, sonst reiner CPU-Modus
             # Vega über ihren Namen in --list-devices wählen; ohne eGPU nur CPU (die Intel UHD 630
             # ist laut Messung in jeder Kombination langsamer als die CPU und kann kein Flash Attention).
@@ -2598,8 +2618,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if sampling_preset in _sp:
                     t, r, k, p = _sp[sampling_preset]
                     cmd += ["--temp", str(t), "--repeat-penalty", str(r), "--top-k", str(k), "--top-p", str(p)]
-            if flash_attn:
-                cmd += ["--flash-attn", "on"]
+            cmd += ["--flash-attn", flash_attn]
             # Router-Modus: modelfile.ini generieren falls kein Preset angegeben
             if body.get("router_mode", False) and not body.get("models_preset", ""):
                 # Bestes Verzeichnis für Router-Modus: das mit den meisten .gguf-Dateien
@@ -2623,16 +2642,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_json({"ok": False, "error": "llama-server nicht gefunden: " + server_bin}, 500)
                 return
             log_pending.clear()
-            log_pending.append("llama.cpp: " + build["name"] + (" (" + build["version"] + ")" if build["version"] else ""))
+            log_buffer.clear()
+            _note("llama.cpp: " + build["name"] + (" (" + build["version"] + ")" if build["version"] else ""))
             if (arch or "").startswith("inkling") and build["root"] == os.path.expanduser("~/llama.cpp"):
-                log_pending.append("⚠ Inkling braucht einen neuen Build (≥ b12849) – unter 'llama.cpp Build' den neuen wählen.")
-            log_pending.append("GPU: " + ("AMD erkannt → --device " + amd_dev if gpu_available
+                _note("⚠ Inkling braucht einen neuen Build (≥ b12849) – unter 'llama.cpp Build' den neuen wählen.")
+            _note("GPU: " + ("AMD erkannt → --device " + amd_dev if gpu_available
                                           else "keine AMD-eGPU → CPU-Modus (--device none, -ngl 0)"))
+            if fa_fixed_v:
+                _note("Flash Attention aus → Cache V auf f16 gesetzt "
+                                   "(quantisierter V-Cache geht nur mit Flash Attention).")
             if force_f16:
-                log_pending.append("Architektur " + (arch or "gemma") + " → KV-Cache auf f16 gesetzt "
+                _note("Architektur " + (arch or "gemma") + " → KV-Cache auf f16 gesetzt "
                                    "(q4_0/q8_0 liefert bei Gemma unbrauchbare Antworten).")
             if gpu_available and not egpu_running():
-                log_pending.append("⚠ egpu-alive läuft nicht – die eGPU kann während der Inference getrennt werden.")
+                _note("⚠ egpu-alive läuft nicht – die eGPU kann während der Inference getrennt werden.")
             try:
                 with proc_lock:
                     server_process = subprocess.Popen(
