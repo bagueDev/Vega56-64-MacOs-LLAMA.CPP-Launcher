@@ -224,14 +224,6 @@ def has_amd_gpu(max_age=15):
 
 def _detect_amd_gpu():
     """True, wenn eine AMD/Radeon-GPU (z. B. Vega 56/64 als eGPU) erkannt wird."""
-    if sys.platform != "darwin":
-        for vendor_file in Path("/sys/class/drm").glob("card*/device/vendor"):
-            try:
-                if vendor_file.read_text().strip().lower() == "0x1002":
-                    return True
-            except OSError:
-                continue
-        return False
     if _amd_accelerator():
         return True
     try:
@@ -2189,7 +2181,6 @@ SPEC_ALIASES = {"draft": "draft-simple", "ngram": "ngram-simple"}
 
 def _generate_modelfile_ini(preset_path, models_dir, body):
     """Generiert eine modelfile.ini aus aktuellen Einstellungen für Router-Modus."""
-    import glob
     # Alle models_dirs rekursiv scannen (nicht nur das erste)
     gguf_files = []
     seen_names = set()
@@ -2745,6 +2736,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def main():
+    if sys.platform != "darwin":
+        sys.exit("Diese Version ist für macOS (Intel) mit AMD-eGPU. "
+                 "Für Linux: https://github.com/bagueDev/V.I.N.CENT")
     print(f"bagueDev Community Launcher v{VERSION}  ->  http://localhost:{LAUNCHER_PORT}")
     print(f"Modelle: {', '.join(models_dirs)}")
     for b in BUILDS:
