@@ -850,8 +850,8 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
       <input class="opt-input" id="batchSize" value="512" type="number" step="32">
     </div>
     <div class="opt-group">
-      <div class="opt-label">U-Batch</div>
-      <input class="opt-input" id="ubatchSize" value="64" type="number" step="8">
+      <div class="opt-label" title="Standard 512: Prompt-Verarbeitung auf der Vega mit neuem llama.cpp-Build ~675 statt ~300 Token/s bei 64. Kleiner nur, wenn der VRAM knapp wird.">U-Batch</div>
+      <input class="opt-input" id="ubatchSize" value="512" type="number" step="8">
     </div>
     <div class="opt-group">
       <div class="opt-label">Max Tokens</div>
@@ -2257,7 +2257,7 @@ def _generate_modelfile_ini(preset_path, models_dir, body):
     cache_k = body.get("cache_type_k", "q4_0")
     cache_v = body.get("cache_type_v", "q4_0")
     batch = body.get("batch_size", 512)
-    ubatch = body.get("ubatch_size", 64)
+    ubatch = body.get("ubatch_size", 512)
     mt = body.get("max_tokens", 2048)
     temp = body.get("sampling_temp", 0.80)
     top_p = body.get("sampling_top_p", 0.95)
@@ -2549,7 +2549,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             threads = body.get("threads", CPU_LOGICAL)
             threads_batch = body.get("threads_batch", CPU_PHYSICAL)
             batch_size = body.get("batch_size", 512)
-            ubatch_size = body.get("ubatch_size", 64)
+            ubatch_size = body.get("ubatch_size", 512)
             mcp_proxy = body.get("mcp_proxy", False)
             mcp_flag = ["--webui-mcp-proxy"] if mcp_proxy else []
             spec_type = SPEC_ALIASES.get(body.get("spec_type", "none"), body.get("spec_type", "none"))

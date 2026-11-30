@@ -1,0 +1,12 @@
+# llama-bench b11429, Nemotron-3.5-Bolt-E4B UD-Q4_K_XL, Vulkan0, ngl 99, VegaPPT 135 W, 2026-11-30
+| model                          |       size |     params | backend    | threads | n_ubatch |  fa | dev          |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | ------: | -------: | --: | ------------ | --------------: | -------------------: |
+| gemma4 E4B Q5_K - Medium       |   4.70 GiB |     7.52 B | Vulkan,BLAS |       6 |       64 |   1 | Vulkan0      |          pp2048 |         20.01 ± 0.06 |
+| gemma4 E4B Q5_K - Medium       |   4.70 GiB |     7.52 B | Vulkan,BLAS |       6 |       64 |   1 | Vulkan0      |           tg128 |         11.08 ± 0.00 |
+| gemma4 E4B Q5_K - Medium       |   4.70 GiB |     7.52 B | Vulkan,BLAS |       6 |       64 |   0 | Vulkan0      |          pp2048 |         21.84 ± 0.04 |
+| gemma4 E4B Q5_K - Medium       |   4.70 GiB |     7.52 B | Vulkan,BLAS |       6 |       64 |   0 | Vulkan0      |           tg128 |         26.97 ± 0.01 |
+| gemma4 E4B Q5_K - Medium       |   4.70 GiB |     7.52 B | Vulkan,BLAS |       6 |      512 |   1 | Vulkan0      |          pp2048 |         42.41 ± 0.12 |
+| gemma4 E4B Q5_K - Medium       |   4.70 GiB |     7.52 B | Vulkan,BLAS |       6 |      512 |   1 | Vulkan0      |           tg128 |         11.16 ± 0.01 |
+| gemma4 E4B Q5_K - Medium       |   4.70 GiB |     7.52 B | Vulkan,BLAS |       6 |      512 |   0 | Vulkan0      |          pp2048 |         44.27 ± 0.08 |
+| gemma4 E4B Q5_K - Medium       |   4.70 GiB |     7.52 B | Vulkan,BLAS |       6 |      512 |   0 | Vulkan0      |           tg128 |         26.97 ± 0.04 |
+build: d81235049 (11429)

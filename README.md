@@ -105,7 +105,9 @@ Mit voller Leistung fällt die Vega bei LLM-Inferenz nach Sekunden bis Minuten *
 |---|---|---|
 | Volllast bis zum Ausfall | 18–51 s | **kein Ausfall** (11,4 Min.) |
 | Leistung | bis 220 W (VBIOS-Limit, geschätzt) | Ø 133 W, max. 140 W (gemessen) |
-| Prompt / Generierung (Nemotron-3.5-Bolt-E4B) | 49,6 / 29,0 Token/s | 46,0 / 26,8 Token/s (−7 %) |
+| Prompt / Generierung¹ (Nemotron-3.5-Bolt-E4B) | 49,6 / 29,0 Token/s | 46,0 / 26,8 Token/s (−7 %) |
+
+¹ alter llama.cpp-Build b11429. Mit Build b12849, **Flash Attention aus** und **U-Batch 512** (Launcher-Standard) schafft die Vega auch mit 135 W **675 Token/s** Prompt-Verarbeitung und 27 Token/s Generierung – Details in [BENCHMARKS.md](BENCHMARKS.md#llamacpp-build--einstellungen).
 
 Der Launcher zeigt an, ob das Limit aktiv ist, und warnt, wenn nicht:
 

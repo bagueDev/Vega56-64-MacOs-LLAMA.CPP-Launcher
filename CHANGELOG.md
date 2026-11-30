@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 ### Geändert
+- **U-Batch standardmäßig 512** (vorher 64): verdoppelt die Prompt-Verarbeitung mit Build b12849 (300 → 675 Token/s)
+- **BENCHMARKS.md:** Vergleich alter/neuer llama.cpp-Build mit Flash Attention und U-Batch
 - **Flash Attention standardmäßig aus** (vorher `auto`). Gemessen mit Nemotron-3.5-Bolt-E4B auf der Vega 56: Mit Flash Attention sinkt die Generierung auf ~11 statt ~27 Token/s, die Prompt-Verarbeitung auf die Hälfte (neuer Build b12849, U-Batch 512: 365 statt 675 Token/s). Ein quantisierter Cache V wird bei „aus“ wie bisher auf f16 gesetzt
 
 ---

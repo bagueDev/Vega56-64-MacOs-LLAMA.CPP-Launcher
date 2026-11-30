@@ -14,8 +14,10 @@ Gemessen auf einem Mac mini 2018 mit Razer Core X und ASUS ROG Strix Vega 56:
 | Leistung | bis 220 W (VBIOS-Limit, geschätzt) | Ø 133 W, max. 140 W (gemessen) |
 | GPU-Takt unter Last | ~1400 MHz | ~1270 MHz |
 | GPU-Temperatur beim Ausfall | 54–55 °C | – (max. 71 °C nach 11 Min.) |
-| Prompt-Verarbeitung (pp2048) | 49,6 Token/s | 46,0 Token/s (−7 %) |
-| Textgenerierung (tg) | 29,0 Token/s | 26,8 Token/s (−7 %) |
+| Prompt-Verarbeitung¹ | 49,6 Token/s (pp512) | 46,0 Token/s (pp2048, −7 %) |
+| Textgenerierung¹ | 29,0 Token/s | 26,8 Token/s (−7 %) |
+
+¹ alter llama.cpp-Build b11429. Mit Build b12849, Flash Attention aus und U-Batch 512 kommt die Vega auch mit 135 W auf **675 Token/s** Prompt-Verarbeitung und 27 Token/s Generierung.
 
 Ausführliches Messprotokoll mit Diagrammen und Rohdaten: [BENCHMARKS.md](../BENCHMARKS.md)
 

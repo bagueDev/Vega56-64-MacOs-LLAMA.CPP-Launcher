@@ -1,0 +1,7 @@
+llama-bench b12849 (84250b88e), Nemotron-3.5-Bolt-E4B UD-Q4_K_XL, Vulkan0, ngl 99, VegaPPT 135 W, 2026-11-30
+ub  fa  pp2048 t/s        tg128 t/s
+64  on  111.23 ± 1.69     10.93 ± 0.03
+64  off 299.45 ± 0.10     26.63 ± 0.00
+512 on  364.50 ± 1.70     10.46 ± 0.00
+512 off 674.82 ± 0.32     26.70 ± 0.07
+Server (fa auto, ub 64): pp 243-266 t/s, tg 22-26 t/s
