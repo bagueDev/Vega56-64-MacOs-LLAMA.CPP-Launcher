@@ -1,6 +1,9 @@
 # Changelog
 
-## [Unreleased]
+## [2.0.1] - 30 Nov 2026
+
+### Behoben
+- **Chat verbindet nicht mit neuen llama.cpp-Builds** („Kein Server auf Port 8080“, obwohl die llama-WebUI läuft): Ab etwa Build b12800 lehnt llama-server bei `--host 127.0.0.1` Anfragen fremder Webseiten mit 403 ab – auch die Chat-Seite des Launchers auf Port 9999. Der Launcher startet llama-server jetzt mit `--cors-origins http://localhost:<Launcher-Port>`; andere Seiten bleiben gesperrt. Wird der Chat über `127.0.0.1` geöffnet, leitet er auf `localhost` um (llama-server akzeptiert nur eine Origin – eine Liste schickt er unverändert als Header zurück, das lehnen Browser ab)
 
 ### Geändert
 - **U-Batch standardmäßig 512** (vorher 64): verdoppelt die Prompt-Verarbeitung mit Build b12849 (300 → 675 Token/s)

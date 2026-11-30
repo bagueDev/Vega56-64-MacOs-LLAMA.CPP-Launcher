@@ -49,7 +49,7 @@ def _load_config():
 
 _cfg = _load_config()
 LLAMA_CPP_DIR = os.path.expanduser(_cfg["llama_cpp_dir"])
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 LLAMA_SERVER = os.path.expanduser(_cfg["llama_server"])
 
 
@@ -1260,7 +1260,8 @@ function updatePreview() {
   const batch = document.getElementById('batchSize').value;
   const ubatch = document.getElementById('ubatchSize').value;
   const mt = document.getElementById('maxTokens').value;
-  const fa = ' --flash-attn ' + document.getElementById('flashAttn').value;
+  const fa = ' --flash-attn ' + document.getElementById('flashAttn').value +
+    ' --cors-origins http://localhost:' + (location.port || 80);
   const mcp = document.getElementById('mcpProxy').checked ? ' --webui-mcp-proxy' : '';
   const reasoning = ' --reasoning-format ' + document.getElementById('reasoning').value;
   const ct = document.querySelector('input[name="chatTemplate"]:checked');
@@ -1783,6 +1784,8 @@ HTML_CHAT = r"""<!DOCTYPE html>
 </aside>
 
 <script>
+  // llama-server erlaubt per --cors-origins nur http://localhost:<Launcher-Port> – über 127.0.0.1 geöffnet umleiten
+  if (location.hostname === '127.0.0.1') location.replace(location.href.replace('//127.0.0.1', '//localhost'));
   const params = new URLSearchParams(window.location.search);
   const SERVER_PORT = params.get('port') || 8080;
   const SERVER_URL  = 'http://localhost:' + SERVER_PORT;
@@ -2666,6 +2669,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     t, r, k, p = _sp[sampling_preset]
                     cmd += ["--temp", str(t), "--repeat-penalty", str(r), "--top-k", str(k), "--top-p", str(p)]
             cmd += ["--flash-attn", flash_attn]
+            # Chat-Seite des Launchers (http://localhost:<Launcher-Port>) darf llama-server abfragen.
+            # Neue Builds (ab ~b12800) lassen bei --host 127.0.0.1 sonst nur Anfragen von der eigenen
+            # WebUI zu (403 für fremde Origins). Nur EINE Origin: eine Liste mit Komma schickt
+            # llama-server unverändert als Access-Control-Allow-Origin zurück, das lehnen Browser ab.
+            cmd += ["--cors-origins", f"http://localhost:{LAUNCHER_PORT}"]
             # Router-Modus: modelfile.ini generieren falls kein Preset angegeben
             if body.get("router_mode", False) and not body.get("models_preset", ""):
                 # Bestes Verzeichnis für Router-Modus: das mit den meisten .gguf-Dateien
