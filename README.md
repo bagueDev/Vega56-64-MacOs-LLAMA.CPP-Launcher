@@ -10,7 +10,7 @@
 ![AMD Vega](https://img.shields.io/badge/AMD-RX_Vega_56/64-purple?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.10+-blue?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
-![v2.0.1](https://img.shields.io/badge/Version-2.0.1-green?style=flat-square)
+![v2.1.0](https://img.shields.io/badge/Version-2.1.0-green?style=flat-square)
 
 **Web-basierter Launcher für llama.cpp mit eGPU Support**
 

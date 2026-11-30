@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2.1.0] - 30 Nov 2026
 
 ### Neu (übernommen aus JARVIS-Edition)
 - **Speicher-Prognose vor dem Laden:** Der Launcher rechnet mit `llama-fit-params` aus dem gewählten llama.cpp-Build einen Trockenlauf (ohne die Gewichte zu laden) und zeigt, ob das Modell mit Kontext, KV-Cache, Flash Attention, Batch-Größen, GPU-Layern, CPU-MoE und Draft-Modell in VRAM und RAM passt – aufgeteilt in Modell, Kontext und Rechenpuffer, mit Ampel (passt / knapp / passt nicht). Passt es nicht, schlägt llama.cpp GPU-Layer und CPU-MoE vor („Übernehmen“). Gemessen: 0,6 s für Nemotron E4B, 5 s für Gemma 4 26B-A4B (Vorschlag: 31 GPU-Layer, Experten von 18 Layern im RAM → 6,9 GB VRAM). MoltenVK meldet als freien VRAM immer fast die Gesamtgröße; gerechnet wird gegen die Gesamtgröße, der laufende llama-server wird beim Start ohnehin beendet
