@@ -213,6 +213,8 @@ Browser öffnet sich automatisch:
 
 ### **7.1 Gemessene Werte**
 
+> **Veraltet (Mai 2026, alter Launcher und llama.cpp-Build).** Aktuelle Messungen mit Power-Limit, Build-Vergleich und Einstellungen: **[BENCHMARKS.md](BENCHMARKS.md)** – z. B. Nemotron-3.5-Bolt-E4B mit Build b12849, Flash Attention aus, U-Batch 512: 675 Token/s Prompt-Verarbeitung, 27 Token/s Generierung.
+
 | Modell | Speed |
 |--------|--------|
 | Qwen3‑8B Q4 | ~25 tok/s |

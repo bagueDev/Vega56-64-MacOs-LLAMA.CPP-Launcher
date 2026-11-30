@@ -61,6 +61,23 @@ Zum Vergleich: Eine RTX 3070 mit GDDR6 kommt auf ~448 GB/s – die Vega 56 ist a
 
 ---
 
+## 🏁 Benchmarks
+
+Gemessen am 30.11.2026 auf einem Mac mini 2018 mit ASUS ROG Strix Vega 56 im Razer Core X, Power-Limit 135 W ([VegaPPT](vegappt/README.md)), Modell **Nemotron-3.5-Bolt-E4B** (Gemma-4-E4B-Basis, UD-Q4_K_XL, 4,7 GB, komplett im VRAM):
+
+| llama.cpp-Build | Einstellung | Prompt-Verarbeitung | Generierung |
+|---|---|---|---|
+| **b12849** | **Flash Attention aus, U-Batch 512** (Launcher-Standard) | **675 Token/s** | **27 Token/s** |
+| b12849 | Flash Attention an, U-Batch 512 | 365 Token/s | 10,5 Token/s |
+| b12849 | Flash Attention aus, U-Batch 64 | 300 Token/s | 27 Token/s |
+| b11429 (alt) | Flash Attention aus, U-Batch 512 | 44 Token/s | 27 Token/s |
+
+**Was am meisten bringt:** ein aktueller llama.cpp-Build (Prompt-Verarbeitung bis zu 15-mal schneller), **Flash Attention aus** (sonst bricht die Generierung auf ~11 Token/s ein) und **U-Batch 512**. Die Generierung liegt immer bei ~27 Token/s – sie hängt an der Speicherbandbreite des HBM2.
+
+➜ **[BENCHMARKS.md](BENCHMARKS.md)** – vollständiges Messprotokoll: Stabilitätstest mit und ohne Power-Limit, Sensorverläufe, Diagramme, Kernel-Logs der Abstürze, Build-Vergleich und Rohdaten zum Nachmessen.
+
+---
+
 ## Features
 
 | Feature | Beschreibung |
@@ -105,9 +122,9 @@ Mit voller Leistung fällt die Vega bei LLM-Inferenz nach Sekunden bis Minuten *
 |---|---|---|
 | Volllast bis zum Ausfall | 18–51 s | **kein Ausfall** (11,4 Min.) |
 | Leistung | bis 220 W (VBIOS-Limit, geschätzt) | Ø 133 W, max. 140 W (gemessen) |
-| Prompt / Generierung¹ (Nemotron-3.5-Bolt-E4B) | 49,6 / 29,0 Token/s | 46,0 / 26,8 Token/s (−7 %) |
+| Tempo | volle Leistung, bis zum Absturz | rund 7 % langsamer¹ |
 
-¹ alter llama.cpp-Build b11429. Mit Build b12849, **Flash Attention aus** und **U-Batch 512** (Launcher-Standard) schafft die Vega auch mit 135 W **675 Token/s** Prompt-Verarbeitung und 27 Token/s Generierung – Details in [BENCHMARKS.md](BENCHMARKS.md#llamacpp-build--einstellungen).
+¹ gemessen mit dem alten Build b11429 – die aktuellen Werte mit Limit stehen unter [Benchmarks](#-benchmarks).
 
 Der Launcher zeigt an, ob das Limit aktiv ist, und warnt, wenn nicht:
 
