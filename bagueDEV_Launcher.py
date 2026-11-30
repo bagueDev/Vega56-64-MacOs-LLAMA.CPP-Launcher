@@ -323,51 +323,256 @@ def mac_sensors():
     return data
 
 
-def gguf_architecture(path):
-    """Liest general.architecture aus dem GGUF-Header (z. B. 'gemma4'), None bei Fehlern.
-    Nötig, weil Finetunes wie 'NVIDIA-Nemotron-…-E4B' intern Gemma sind."""
+_GGUF_FIXED = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?",
+               10: "<Q", 11: "<q", 12: "<d"}
+_gguf_cache = {}
+
+
+def gguf_metadata(path):
+    """Alle einfachen Werte aus dem GGUF-Kopf (Zahlen, Strings bis 64 KB); Arrays wie die
+    Tokenizer-Listen werden übersprungen. Gelesen wird nur der Kopf, nicht die Gewichte.
+    Ergebnis gecacht nach Pfad, Änderungszeit und Größe; {} bei Fehlern."""
     import struct
-    sizes = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
     try:
-        with open(path, "rb") as f:
-            if f.read(4) != b"GGUF":
+        st = os.stat(path)
+    except OSError:
+        return {}
+    key = (path, st.st_mtime, st.st_size)
+    if key in _gguf_cache:
+        return _gguf_cache[key]
+
+    def rd(f, fmt):
+        size = struct.calcsize(fmt)
+        data = f.read(size)
+        if len(data) != size:
+            raise ValueError("GGUF-Kopf unvollständig")
+        return struct.unpack(fmt, data)[0]
+
+    def value(f, vtype):
+        if vtype in _GGUF_FIXED:
+            return rd(f, _GGUF_FIXED[vtype])
+        if vtype == 8:
+            n = rd(f, "<Q")
+            if n > 1 << 16:
+                f.seek(n, 1)
                 return None
-            version, = struct.unpack("<I", f.read(4))
-            if version < 2:
-                return None
-            _, n_kv = struct.unpack("<QQ", f.read(16))
+            return f.read(n).decode("utf-8", errors="replace")
+        if vtype == 9:
+            etype, count = rd(f, "<I"), rd(f, "<Q")
+            if etype in _GGUF_FIXED:
+                f.seek(struct.calcsize(_GGUF_FIXED[etype]) * count, 1)
+            elif etype == 8:
+                for _ in range(count):
+                    f.seek(rd(f, "<Q"), 1)
+            else:
+                for _ in range(count):
+                    value(f, etype)
+            return None
+        raise ValueError(f"Unbekannter GGUF-Typ {vtype}")
 
-            def read_str():
-                n, = struct.unpack("<Q", f.read(8))
-                if n > 1 << 20:
-                    raise ValueError("String zu lang")
-                return f.read(n)
-
-            def skip(vtype):
-                if vtype in sizes:
-                    f.seek(sizes[vtype], 1)
-                elif vtype == 8:
-                    n, = struct.unpack("<Q", f.read(8))
-                    f.seek(n, 1)
-                elif vtype == 9:
-                    etype, n = struct.unpack("<IQ", f.read(12))
-                    if etype in sizes:
-                        f.seek(sizes[etype] * n, 1)
-                    else:
-                        for _ in range(n):
-                            skip(etype)
-                else:
-                    raise ValueError("Unbekannter GGUF-Typ")
-
-            for _ in range(min(n_kv, 256)):
-                key = read_str()
-                vtype, = struct.unpack("<I", f.read(4))
-                if key == b"general.architecture" and vtype == 8:
-                    return read_str().decode(errors="replace").lower()
-                skip(vtype)
+    meta = {}
+    try:
+        with open(path, "rb", buffering=1 << 20) as f:
+            if f.read(4) != b"GGUF" or rd(f, "<I") < 2:
+                return {}
+            rd(f, "<Q")                                     # Anzahl Tensoren
+            for _ in range(min(rd(f, "<Q"), 4096)):
+                n = rd(f, "<Q")
+                if n > 1 << 16:
+                    raise ValueError("Schlüssel zu lang")
+                name = f.read(n).decode("utf-8", errors="replace")
+                v = value(f, rd(f, "<I"))
+                if v is not None:
+                    meta[name] = v
     except (OSError, ValueError, struct.error):
+        return {}
+    _gguf_cache[key] = meta
+    return meta
+
+
+def gguf_architecture(path):
+    """general.architecture aus dem GGUF-Kopf (z. B. 'gemma4'), None bei Fehlern.
+    Nötig, weil Finetunes wie 'NVIDIA-Nemotron-…-E4B' intern Gemma sind."""
+    arch = gguf_metadata(path).get("general.architecture") if path else None
+    return arch.lower() if isinstance(arch, str) else None
+
+
+# Empfohlene Sampling-Werte des Modellherstellers. llama-server übernimmt sie selbst, solange
+# keine eigenen Werte übergeben werden (Preset "Default") – der Launcher zeigt sie nur an.
+GGUF_SAMPLING = {
+    "general.sampling.temp": "temp",
+    "general.sampling.top_p": "top_p",
+    "general.sampling.top_k": "top_k",
+    "general.sampling.min_p": "min_p",
+    "general.sampling.penalty_repeat": "repeat_penalty",
+}
+
+
+def template_for_arch(arch):
+    """Passende Fix-Vorlage aus der Architektur im GGUF: '' = Vorlage aus dem GGUF (--jinja)."""
+    arch = arch or ""
+    if arch.startswith("gemma4"):
+        return "gemma"
+    if arch.startswith("qwen3"):          # qwen3, qwen3moe, qwen35, qwen3vl …
+        return "qwen"
+    if arch in ("gpt-oss", "gptoss"):
+        return "gptoss"
+    return ""
+
+
+def model_info(path):
+    """Kurzinfo für den Launcher: Architektur, vorgeschlagene Vorlage, Sampling-Empfehlung, MoE."""
+    meta = gguf_metadata(path)
+    arch = (meta.get("general.architecture") or "").lower()
+    sampling = {}
+    for key, name in GGUF_SAMPLING.items():
+        v = meta.get(key)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            sampling[name] = int(v) if name == "top_k" else round(float(v), 3)
+    experts = meta.get(f"{arch}.expert_count") if arch else None
+    return {
+        "ok": bool(meta),
+        "arch": arch or None,
+        "name": meta.get("general.name"),
+        "template": template_for_arch(arch),
+        "sampling": sampling,
+        "layers": meta.get(f"{arch}.block_count") if arch else None,
+        "ctx_train": meta.get(f"{arch}.context_length") if arch else None,
+        "experts": experts if isinstance(experts, int) and experts > 0 else None,
+        "experts_used": meta.get(f"{arch}.expert_used_count") if arch else None,
+    }
+
+
+# ── Speicher-Prognose vor dem Laden (llama-fit-params) ────────
+# Idee aus JARVIS-Edition (fit_check.py): llama.cpp rechnet mit seiner eigenen Logik einen
+# Trockenlauf ohne die Gewichte zu laden und berücksichtigt Kontext, KV-Cache-Typ, Flash Attention,
+# Batch-Größen, -ngl und --n-cpu-moe. Auf der Vega gemessen: 0,8 s (E4B) bis 7 s (26B-MoE-Vorschlag).
+FIT_TIMEOUT = 90
+FIT_MARGIN_MB = 1024        # Reserve wie llama.cpp (--fit-target)
+FIT_RAM_WARN = 0.85
+_fit_lock = threading.Lock()
+_FIT_DEVICE_RE = re.compile(
+    r"\|\s+-\s+(?P<name>.+?)\s+\|\s*(?P<total>-?\d+)\s*=\s*(?P<free>-?\d+)\s*\+\s*\(\s*(?P<self>-?\d+)\s*="
+    r"\s*(?P<model>-?\d+)\s*\+\s*(?P<context>-?\d+)\s*\+\s*(?P<compute>-?\d+)\s*\)")
+_FIT_HOST_RE = re.compile(
+    r"\|\s+-\s+Host\s+\|\s*(?P<self>-?\d+)\s*=\s*(?P<model>-?\d+)\s*\+\s*(?P<context>-?\d+)\s*\+"
+    r"\s*(?P<compute>-?\d+)")
+
+
+def fit_params_binary(build):
+    """llama-fit-params aus demselben Build wie llama-server (Prognosen unterscheiden sich je Build)."""
+    cand = os.path.join(os.path.dirname(os.path.realpath(build["server"])), "llama-fit-params")
+    return cand if os.path.isfile(cand) and os.access(cand, os.X_OK) else None
+
+
+def _fit_breakdown(text):
+    """Erste "memory breakdown"-Tabelle aus der Ausgabe = Prognose für genau diese Einstellungen."""
+    devices, host, started = [], None, False
+    for line in text.splitlines():
+        if "memory breakdown" in line:
+            if started:
+                break
+            started = True
+            continue
+        if not started:
+            continue
+        m = _FIT_HOST_RE.search(line)
+        if m:
+            host = {k: int(v) for k, v in m.groupdict().items()}
+            break
+        m = _FIT_DEVICE_RE.search(line)
+        if m:
+            d = m.groupdict()
+            devices.append({"name": d.pop("name"), **{k: int(v) for k, v in d.items()}})
+    if not devices and host is None:
         return None
-    return None
+    return {"devices": devices, "host": host or {"self": 0, "model": 0, "context": 0, "compute": 0}}
+
+
+def _fit_suggestion(stdout, stderr):
+    """Vorschlag aus einem Lauf ohne -ngl: GPU-Layer und (MoE) Zahl der Layer mit Experten im RAM."""
+    m = re.search(r"-ngl\s+(\d+)", stdout or "")
+    if not m:
+        return None
+    sug = {"ngl": int(m.group(1)), "n_cpu_moe": None, "vram_mb": None}
+    moe_layers = set(re.findall(r"blk\\\.(\d+)\\\.", stdout or ""))
+    if moe_layers:
+        sug["n_cpu_moe"] = len(moe_layers)
+    last = re.findall(r"(\d+) layers(?: \(\s*(\d+) overflowing\))?,\s+(-?\d+) MiB used", stderr or "")
+    if last:
+        sug["vram_mb"] = int(last[-1][2])
+    return sug
+
+
+def fit_check(p):
+    """Passt das Modell mit diesen Einstellungen in VRAM und RAM? status: ok / warn / fail.
+    p: build, model, ctx, cache_k, cache_v, flash_attn, batch, ubatch, ngl, n_cpu_moe, draft."""
+    binary = fit_params_binary(p["build"])
+    if not binary:
+        return {"available": False,
+                "reason": "llama-fit-params fehlt in diesem Build – mit ./update-llama.sh neu bauen"}
+    amd_dev = amd_vulkan_device() if has_amd_gpu() else None
+    base = [binary, "-m", p["model"], "-c", str(p["ctx"]), "-ctk", p["cache_k"], "-ctv", p["cache_v"],
+            "-fa", p["flash_attn"], "-b", str(p["batch"]), "-ub", str(p["ubatch"])]
+    base += ["-dev", amd_dev] if amd_dev else ["-dev", "none"]
+    args = base + ["-ngl", str(p["ngl"] if amd_dev else 0)]
+    if p["n_cpu_moe"]:
+        args += ["--n-cpu-moe", str(p["n_cpu_moe"])]
+    draft_mb = 0
+    if p.get("draft") and os.path.isfile(p["draft"]):
+        draft_mb = os.path.getsize(p["draft"]) // 1048576 if amd_dev else 0
+
+    with _fit_lock:
+        try:
+            r = subprocess.run(args + ["-v"], capture_output=True, text=True, timeout=FIT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return {"available": True, "status": "unknown", "error": "Prognose dauerte zu lange"}
+        except OSError as e:
+            return {"available": False, "reason": f"llama-fit-params nicht startbar: {e}"}
+        bd = _fit_breakdown(r.stderr)
+        if bd is None:
+            tail = (r.stderr or "").strip().splitlines()[-1:] or [""]
+            return {"available": True, "status": "unknown", "error": "Keine Prognose: " + tail[0][-200:]}
+
+        status, vram = "ok", None
+        devs = bd["devices"]
+        if devs:
+            need = sum(d["self"] for d in devs) + draft_mb
+            # MoltenVK meldet als frei fast immer die Gesamtgröße, auch mit geladenem Modell. Der
+            # laufende llama-server wird beim Start ohnehin beendet – gerechnet wird also mit "gesamt".
+            total = sum(d["total"] for d in devs)
+            free = min(sum(d["free"] for d in devs), total)
+            vram = {"need_mb": need, "free_mb": free, "total_mb": total, "draft_mb": draft_mb,
+                    "model_mb": sum(d["model"] for d in devs), "context_mb": sum(d["context"] for d in devs),
+                    "compute_mb": sum(d["compute"] for d in devs)}
+            if need > free:
+                status = "fail"
+            elif free - need < FIT_MARGIN_MB:
+                status = "warn"
+        ram_info = ram_usage()
+        ram = None
+        if ram_info.get("ram_free") is not None:
+            free_ram = ram_info["ram_free"] + (ram_info.get("ram_llama") or 0)
+            need_ram = bd["host"]["self"] + (0 if devs else draft_mb)
+            ram = {"need_mb": need_ram, "free_mb": free_ram, "model_mb": bd["host"]["model"]}
+            if need_ram > free_ram:
+                status = "fail"
+            elif need_ram > free_ram * FIT_RAM_WARN and status == "ok":
+                status = "warn"
+        res = {"available": True, "status": status, "gpu": bool(devs), "vram": vram, "ram": ram,
+               "suggestion": None}
+        if vram and status != "ok":
+            # llama.cpp selbst verteilen lassen: ohne -ngl, Reserve inkl. Draft-Modell
+            try:
+                r2 = subprocess.run(base + ["--fit-target", str(FIT_MARGIN_MB + draft_mb), "-v"],
+                                    capture_output=True, text=True, timeout=FIT_TIMEOUT)
+                sug = _fit_suggestion(r2.stdout, r2.stderr)
+                if sug and sug["vram_mb"] is not None:
+                    sug["fits"] = sug["vram_mb"] + draft_mb <= vram["free_mb"]
+                res["suggestion"] = sug
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+        return res
 
 
 _dev_cache = {"t": 0.0, "val": None}
@@ -672,6 +877,18 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   .egpu-label{font-size:0.75rem;flex:1;color:var(--muted);}
   .egpu-label.running{color:var(--green);}
   .egpu-label.warn{color:var(--accent);}
+  .fit-box{font-size:0.72rem;line-height:1.55;padding:10px 12px;border:1px solid var(--border);
+           border-radius:6px;background:var(--bg);color:var(--text);}
+  .fit-box .muted{color:var(--muted);}
+  .fit-status{font-weight:700;margin-bottom:4px;}
+  .fit-status.ok{color:var(--green);} .fit-status.warn{color:#f2b33d;} .fit-status.fail{color:#ff5c5c;}
+  .fit-bar{height:6px;border-radius:3px;background:var(--border);overflow:hidden;margin:4px 0 2px;}
+  .fit-bar div{height:100%;border-radius:3px;background:var(--green);}
+  .fit-bar.warn div{background:#f2b33d;} .fit-bar.fail div{background:#ff5c5c;}
+  .fit-sug{margin-top:6px;padding-top:6px;border-top:1px solid var(--border);}
+  .fit-sug button{margin-left:8px;padding:3px 10px;font-size:0.7rem;border-radius:5px;cursor:pointer;
+                  background:var(--accent);color:#000;border:none;font-family:var(--mono);}
+  .gguf-hint{font-size:0.65rem;color:var(--muted);margin-top:4px;}
   .egpu-gpu{font-size:0.65rem;color:var(--muted);margin-top:8px;}
   .egpu-gpu.ok{color:var(--green);}
   .egpu-warn{font-size:0.68rem;color:var(--accent);margin-top:8px;display:none;}
@@ -882,6 +1099,7 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
       <span style="font-size:0.7rem;color:var(--muted);">Gemma CLI FIX</span>
       <input type="radio" name="chatTemplate" id="ctGptoss" value="gptoss" style="width:16px;height:16px;cursor:pointer;margin-left:4px;">
       <span style="font-size:0.7rem;color:var(--muted);">GPT-OSS FIX</span>
+      <div class="gguf-hint" id="ctHint" style="flex-basis:100%;margin-top:0;"></div>
     </div>
     <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;flex-wrap:wrap;">
       <div class="opt-label" style="margin:0;">Speculative Decoding</div>
@@ -931,14 +1149,19 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
       </select>
     </div>
     <div class="opt-group" style="grid-column:1/-1;margin-top:8px;">
+      <div class="opt-label" title="Trockenlauf mit llama-fit-params aus dem gewählten Build: rechnet mit llama.cpp selbst, ohne das Modell zu laden">Speicher-Prognose</div>
+      <div class="fit-box" id="fitBox"><span class="muted">Modell wählen …</span></div>
+    </div>
+    <div class="opt-group" style="grid-column:1/-1;margin-top:8px;">
       <div class="opt-label">Sampling</div>
       <select id="samplingPreset" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid #333;background:#161618;color:#e4e4e7;font-size:.8rem;">
-        <option value="default">Default (llama.cpp-Standard)</option>
+        <option value="default" id="samplingDefaultOpt">Default (llama.cpp-Standard)</option>
         <option value="chat">Chat/Agent</option>
         <option value="creative">Creative</option>
         <option value="code">Code/Precise</option>
         <option value="custom">Custom</option>
       </select>
+      <div class="gguf-hint" id="samplingHint"></div>
     </div>
     <div id="samplingCustom" style="display:none;grid-column:1/-1;">
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;">
@@ -1210,8 +1433,117 @@ function selectModel(m, el) {
   }).then(r => r.json()).then(d => {
     if (d.path) setDraft(d.path, true);
     else if (draftAuto) setDraft('');   // automatisch gesetzten Draft des vorigen Modells entfernen
+    scheduleFitCheck(0);
   }).catch(() => {});
+  loadModelInfo(m);
   updatePreview();
+  scheduleFitCheck(300);
+}
+
+// ── Werte aus dem GGUF: Vorlage + Sampling-Empfehlung ─────────
+const CT_LABELS = {'': 'Default (Vorlage aus dem GGUF)', qwen: 'Qwen CLI FIX', gemma: 'Gemma CLI FIX', gptoss: 'GPT-OSS FIX'};
+async function loadModelInfo(m) {
+  const ctHint = document.getElementById('ctHint');
+  const sHint = document.getElementById('samplingHint');
+  const defOpt = document.getElementById('samplingDefaultOpt');
+  ctHint.textContent = ''; sHint.textContent = '';
+  defOpt.textContent = 'Default (llama.cpp-Standard)';
+  try {
+    const r = await fetch('/api/model-info', {method:'POST', headers:{'Content-Type':'application/json'},
+                                               body: JSON.stringify({path: m.path})});
+    const d = await r.json();
+    if (!d.ok || selectedModel !== m) return;
+    // passende Fix-Vorlage anhand der Architektur vorauswählen (bleibt von Hand änderbar)
+    const radio = document.querySelector('input[name="chatTemplate"][value="' + (d.template || '') + '"]');
+    if (radio) radio.checked = true;
+    let info = 'GGUF: ' + (d.arch || '?');
+    if (d.experts) info += ' · MoE ' + d.experts + ' Experten (' + (d.experts_used || '?') + ' aktiv)';
+    if (d.ctx_train) info += ' · trainiert bis ' + Math.round(d.ctx_train / 1024) + 'k Kontext';
+    ctHint.textContent = info + ' → Vorlage: ' + CT_LABELS[d.template || ''];
+    const s = d.sampling || {};
+    const names = {temp: 'temp', top_p: 'top_p', top_k: 'top_k', min_p: 'min_p', repeat_penalty: 'repeat'};
+    const parts = Object.keys(names).filter(k => k in s).map(k => names[k] + ' ' + s[k]);
+    if (parts.length) {
+      defOpt.textContent = 'Default (Empfehlung des Modells aus dem GGUF)';
+      sHint.textContent = 'Modell empfiehlt: ' + parts.join(' · ') +
+        ' – „Default“ nutzt genau diese Werte, die anderen Presets überschreiben sie.';
+    }
+    updatePreview();
+  } catch {}
+}
+
+// ── Speicher-Prognose (llama-fit-params) ──────────────────────
+let fitTimer = null, fitSeq = 0, fitSuggestion = null;
+function scheduleFitCheck(delay = 700) {
+  clearTimeout(fitTimer);
+  fitTimer = setTimeout(runFitCheck, delay);
+}
+function fitEsc(t) { return String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function fitGb(mb) { return (mb / 1024).toFixed(1).replace('.', ',') + ' GB'; }
+async function runFitCheck() {
+  const box = document.getElementById('fitBox');
+  if (document.getElementById('routerMode').checked) {
+    box.innerHTML = '<span class="muted">Router-Modus: keine Prognose (mehrere Modelle)</span>'; return;
+  }
+  if (!selectedModel) { box.innerHTML = '<span class="muted">Modell wählen …</span>'; return; }
+  const seq = ++fitSeq;
+  box.innerHTML = '<span class="muted">Berechne …</span>';
+  const v = id => document.getElementById(id).value;
+  const body = {
+    model: selectedModel.path, build: v('buildSel'), ctx_size: parseInt(v('ctxSize')),
+    cache_type_k: v('cacheTypeK'), cache_type_v: v('cacheTypeV'), flash_attn: v('flashAttn'),
+    batch_size: parseInt(v('batchSize')), ubatch_size: parseInt(v('ubatchSize')), ngl: parseInt(v('ngl')),
+    cpu_moe: document.getElementById('cpuMoe').checked, n_cpu_moe: parseInt(v('nCpuMoe')),
+    spec_type: v('specType'), model_draft: v('modelDraft').trim(),
+  };
+  try {
+    const r = await fetch('/api/fit-check', {method:'POST', headers:{'Content-Type':'application/json'},
+                                             body: JSON.stringify(body)});
+    const d = await r.json();
+    if (seq === fitSeq) renderFit(d);
+  } catch { if (seq === fitSeq) box.innerHTML = '<span class="muted">Prognose nicht möglich</span>'; }
+}
+function renderFit(d) {
+  const box = document.getElementById('fitBox');
+  fitSuggestion = null;
+  if (!d.available) { box.innerHTML = '<span class="muted">' + fitEsc(d.reason || 'nicht verfügbar') + '</span>'; return; }
+  if (d.status === 'unknown') { box.innerHTML = '<span class="muted">' + fitEsc(d.error || 'unbekannt') + '</span>'; return; }
+  const label = {ok: '✓ Passt', warn: '⚠ Knapp – weniger als 1 GB Reserve', fail: '✕ Passt nicht'}[d.status];
+  let h = '<div class="fit-status ' + d.status + '">' + label + '</div>';
+  const vr = d.vram;
+  if (vr) {
+    const pct = Math.min(100, Math.round(vr.need_mb / vr.total_mb * 100));
+    const cls = vr.need_mb > vr.free_mb ? 'fail' : (vr.free_mb - vr.need_mb < 1024 ? 'warn' : '');
+    h += 'VRAM: ' + fitGb(vr.need_mb) + ' von ' + fitGb(vr.total_mb) +
+         '<div class="fit-bar ' + cls + '"><div style="width:' + pct + '%"></div></div>' +
+         '<span class="muted">Modell ' + fitGb(vr.model_mb) + ' · Kontext ' + fitGb(vr.context_mb) +
+         ' · Rechenpuffer ' + fitGb(vr.compute_mb) + (vr.draft_mb ? ' · Draft ' + fitGb(vr.draft_mb) : '') + '</span><br>';
+  } else {
+    h += '<span class="muted">CPU-Modus – keine AMD-GPU, alles im RAM</span><br>';
+  }
+  if (d.ram) h += 'RAM: ' + fitGb(d.ram.need_mb) + ' · verfügbar ' + fitGb(d.ram.free_mb);
+  const s = d.suggestion;
+  if (s) {
+    fitSuggestion = s;
+    let t = 'Vorschlag von llama.cpp: GPU-Layer ' + s.ngl;
+    if (s.n_cpu_moe) t += ', Experten von ' + s.n_cpu_moe + ' Layern in den RAM (CPU-MoE)';
+    if (s.vram_mb != null) t += ' → ' + fitGb(s.vram_mb) + ' VRAM';
+    h += '<div class="fit-sug">' + fitEsc(t) + (s.fits
+         ? '<button type="button" onclick="applyFitSuggestion()">Übernehmen</button>'
+         : '<br><span class="muted">Auch so wird es knapp – kleineren Kontext oder ein kleineres Modell wählen.</span>') + '</div>';
+  }
+  box.innerHTML = h;
+}
+function applyFitSuggestion() {
+  const s = fitSuggestion;
+  if (!s) return;
+  document.getElementById('ngl').value = s.ngl;
+  if (s.n_cpu_moe) {
+    document.getElementById('cpuMoe').checked = true;
+    document.getElementById('nCpuMoe').value = s.n_cpu_moe;
+  }
+  updatePreview();
+  scheduleFitCheck(0);
 }
 
 const SAMPLING_PRESETS = {
@@ -1322,6 +1654,10 @@ document.getElementById('modelsPreset').addEventListener('input', updatePreview)
 document.querySelectorAll('input[name="chatTemplate"]').forEach(el =>
   el.addEventListener('change', updatePreview)
 );
+['ctxSize','ngl','batchSize','ubatchSize','nCpuMoe'].forEach(id =>
+  document.getElementById(id).addEventListener('input', () => scheduleFitCheck(1000)));
+['cacheTypeK','cacheTypeV','flashAttn','cpuMoe','buildSel','specType','routerMode','modelDraft','modelDraftSelect'].forEach(id =>
+  document.getElementById(id).addEventListener('change', () => scheduleFitCheck()));
 function suggestSpecType() {
   const draft = document.getElementById('modelDraft').value.trim().toLowerCase();
   if (!draft) return;
@@ -2729,6 +3065,44 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 _stop_process(server_process)
             globals()["_router_mode"] = False
             self.send_json({"ok": True})
+
+        elif self.path == "/api/model-info":
+            path = body.get("path", "")
+            if not path.endswith(".gguf") or not os.path.isfile(path):
+                self.send_json({"ok": False, "error": "Keine GGUF-Datei"})
+                return
+            self.send_json(model_info(path))
+
+        elif self.path == "/api/fit-check":
+            model_path = body.get("model", "")
+            if not model_path.endswith(".gguf") or not os.path.isfile(model_path):
+                self.send_json({"available": False, "reason": "Kein Modell gewählt"})
+                return
+            # dieselben Anpassungen wie /api/start, damit die Prognose zum echten Start passt
+            ck, cv = body.get("cache_type_k", "f16"), body.get("cache_type_v", "f16")
+            arch = gguf_architecture(model_path)
+            if (arch or "").startswith("gemma") or "gemma" in Path(model_path).name.lower():
+                ck = cv = "f16"
+            fa = body.get("flash_attn", "off")
+            fa = fa if fa in ("auto", "on", "off") else "off"
+            if fa == "off" and cv != "f16":
+                cv = "f16"
+            spec = SPEC_ALIASES.get(body.get("spec_type", "none"), body.get("spec_type", "none"))
+            try:
+                params = {
+                    "build": _build_for(body.get("build", "")), "model": model_path,
+                    "ctx": int(body.get("ctx_size", 4096)), "cache_k": ck, "cache_v": cv,
+                    "flash_attn": fa, "batch": int(body.get("batch_size", 512)),
+                    "ubatch": int(body.get("ubatch_size", 512)), "ngl": int(body.get("ngl", 99)),
+                    "n_cpu_moe": max(0, int(body.get("n_cpu_moe", 0))) if body.get("cpu_moe") else 0,
+                    "draft": body.get("model_draft", "") if spec in ("draft-mtp", "draft-simple") else "",
+                }
+            except (TypeError, ValueError):
+                self.send_json({"available": False, "reason": "Ungültige Werte"})
+                return
+            res = fit_check(params)
+            res["moe"] = bool(model_info(model_path).get("experts"))
+            self.send_json(res)
 
         elif self.path == "/api/mtp-for-model":
             # passenden MTP-Kopf im Modellordner finden: mtp-<Basisname>.gguf, wobei der

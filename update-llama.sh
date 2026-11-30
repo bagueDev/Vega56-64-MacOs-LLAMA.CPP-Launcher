@@ -99,8 +99,8 @@ if [ ! -f build/CMakeCache.txt ]; then
           -DGGML_METAL=OFF -DGGML_NATIVE=ON -DBUILD_SHARED_LIBS=ON >"$LOG" 2>&1 || restore
 fi
 
-info "Baue llama-server und llama-bench mit $JOBS Threads (dauert 10–20 Minuten) …"
-if ! cmake --build build --config Release -j "$JOBS" --target llama-server llama-bench >>"$LOG" 2>&1; then
+info "Baue llama-server, llama-bench und llama-fit-params mit $JOBS Threads (dauert 10–20 Minuten) …"
+if ! cmake --build build --config Release -j "$JOBS" --target llama-server llama-bench llama-fit-params >>"$LOG" 2>&1; then
     tail -15 "$LOG"
     restore
 fi

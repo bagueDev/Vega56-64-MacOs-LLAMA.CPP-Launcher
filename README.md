@@ -149,6 +149,8 @@ Der Launcher zeigt an, ob das Limit aktiv ist, und warnt, wenn nicht:
 | Ordner-Browser (mit `/Volumes` für externe SSDs) | ✅ |
 | **Power-Limit-Status:** zeigt, ob VegaPPT das Limit gesetzt hat, und warnt, wenn nicht | ✅ Mac-spezifisch |
 | **GPU-Erkennung:** Vega → `--device Vulkan0`, sonst CPU-Modus | ✅ Mac-spezifisch |
+| **Speicher-Prognose** vor dem Laden: passt das Modell mit Kontext, Cache, GPU-Layern und CPU-MoE in VRAM und RAM? Mit Vorschlag von llama.cpp und „Übernehmen“-Knopf (`llama-fit-params`) | ✅ |
+| **Werte aus dem GGUF:** Chat-Vorlage passend zur Architektur vorausgewählt (z. B. `gemma4` → Gemma-Fix, auch bei Finetunes), Sampling-Empfehlung des Modells angezeigt | ✅ |
 | **Sensoren:** GPU-Temp, Lüfter, VRAM, Last der eGPU (über `ioreg`); echte Watt mit VegaPPT | ✅ Mac-spezifisch |
 | **Sprachausgabe** mit macOS-Stimmen (offline), Antwort per **Stopp-Knopf** abbrechen | ✅ |
 | **MCP Proxy** (`--webui-mcp-proxy`): die llama.cpp-WebUI (🦙 Llama) mit einem MCP-Server verbinden, z. B. [V.I.N.C.E.N.T.](https://github.com/bagueDev/V.I.N.CENT) | ✅ |

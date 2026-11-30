@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Neu (übernommen aus JARVIS-Edition)
+- **Speicher-Prognose vor dem Laden:** Der Launcher rechnet mit `llama-fit-params` aus dem gewählten llama.cpp-Build einen Trockenlauf (ohne die Gewichte zu laden) und zeigt, ob das Modell mit Kontext, KV-Cache, Flash Attention, Batch-Größen, GPU-Layern, CPU-MoE und Draft-Modell in VRAM und RAM passt – aufgeteilt in Modell, Kontext und Rechenpuffer, mit Ampel (passt / knapp / passt nicht). Passt es nicht, schlägt llama.cpp GPU-Layer und CPU-MoE vor („Übernehmen“). Gemessen: 0,6 s für Nemotron E4B, 5 s für Gemma 4 26B-A4B (Vorschlag: 31 GPU-Layer, Experten von 18 Layern im RAM → 6,9 GB VRAM). MoltenVK meldet als freien VRAM immer fast die Gesamtgröße; gerechnet wird gegen die Gesamtgröße, der laufende llama-server wird beim Start ohnehin beendet
+- **Chat-Vorlage aus dem GGUF:** Beim Wählen eines Modells wird die passende Fix-Vorlage über `general.architecture` vorausgewählt (`gemma4` → Gemma, `qwen3*` → Qwen, `gpt-oss` → GPT-OSS, sonst die Vorlage aus dem GGUF) – auch bei Finetunes mit anderem Namen. Bleibt von Hand änderbar
+- **Sampling-Empfehlung aus dem GGUF** wird angezeigt (`general.sampling.*`, z. B. Gemma 4: temp 1.0 · top_p 0.95 · top_k 64). llama-server übernimmt diese Werte bereits selbst, solange das Preset „Default“ gewählt ist
+- `update-llama.sh` baut zusätzlich `llama-fit-params`
+
+---
+
 ## [2.0.1] - 30 Nov 2026
 
 ### Behoben
