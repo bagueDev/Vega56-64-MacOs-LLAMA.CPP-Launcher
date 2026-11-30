@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2.1.1] - 30 Nov 2026
 
 ### Geändert
 - **VegaPPT ist ein eigenes Projekt:** [Vega-Power-Limit-macOS-Intel](https://github.com/bagueDev/Vega-Power-Limit-macOS-Intel) – Kext 2.0 (Umschalten ohne `sudo`, 80–200 W), Menüleisten-App mit Profilen und CLI `vegappt`. Der Ordner `vegappt/` (Kext 1.1.0) ist aus dem Launcher entfernt; README, Handbuch, BENCHMARKS.md und die Warnungen im Launcher verweisen auf das neue Repo. Installierte VegaPPT-Kexts (1.1.0 und 2.0.0) erkennt der Launcher weiterhin

@@ -49,7 +49,7 @@ def _load_config():
 
 _cfg = _load_config()
 LLAMA_CPP_DIR = os.path.expanduser(_cfg["llama_cpp_dir"])
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 LLAMA_SERVER = os.path.expanduser(_cfg["llama_server"])
 
 
