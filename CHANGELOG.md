@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Geändert
+- **Flash Attention standardmäßig aus** (vorher `auto`). Gemessen mit Nemotron-3.5-Bolt-E4B auf der Vega 56: Mit Flash Attention sinkt die Generierung auf ~11 statt ~27 Token/s, die Prompt-Verarbeitung auf die Hälfte (neuer Build b12849, U-Batch 512: 365 statt 675 Token/s). Ein quantisierter Cache V wird bei „aus“ wie bisher auf f16 gesetzt
+
+---
+
 ## [2.0.0] - 30 Nov 2026 – Community Launcher, macOS Intel Edition
 
 Der neue Launcher `bagueDEV_Launcher.py` ersetzt `AMD-VegaLLM.py`. Neu ist **VegaPPT**, eine Kext, die unter macOS das Power-Limit der Vega setzt – damit stürzt die Vega unter LLM-Last nicht mehr ab.

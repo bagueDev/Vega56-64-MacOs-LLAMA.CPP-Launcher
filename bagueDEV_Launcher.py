@@ -858,11 +858,11 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
       <input class="opt-input" id="maxTokens" value="2048" type="number" step="512">
     </div>
     <div class="opt-group">
-      <div class="opt-label" title="auto = llama.cpp entscheidet je nach Gerät. Quantisierter Cache V (q4_0/q5_0/q8_0) braucht Flash Attention.">Flash Attn</div>
+      <div class="opt-label" title="Standard aus: Auf der Vega (MoltenVK) bremst Flash Attention – Generierung ~11 statt ~27 Token/s, Prompt-Verarbeitung halb so schnell. Bei aus setzt der Launcher einen quantisierten Cache V auf f16.">Flash Attn</div>
       <select class="opt-input" id="flashAttn" style="cursor:pointer;">
-        <option value="auto" selected>auto</option>
+        <option value="off" selected>aus</option>
+        <option value="auto">auto</option>
         <option value="on">an</option>
-        <option value="off">aus</option>
       </select>
     </div>
     <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;">
@@ -2528,11 +2528,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if force_f16 and (cache_type_k != "f16" or cache_type_v != "f16"):
                 cache_type_k = cache_type_v = "f16"
             # Flash Attention: "auto" | "on" | "off" (alte Clients schicken true/false)
-            flash_attn = body.get("flash_attn", "auto")
+            # Standard "off": auf der Vega (MoltenVK) bremst FA – tg ~11 statt ~27 t/s, pp halb so schnell
+            flash_attn = body.get("flash_attn", "off")
             if flash_attn is True:
                 flash_attn = "on"
             elif flash_attn is False or flash_attn not in ("auto", "on", "off"):
-                flash_attn = "auto"
+                flash_attn = "off"
             # Quantisierter V-Cache geht in llama.cpp nur mit Flash Attention
             # ("quantized V cache requires flash_attn") -> bei "aus" V auf f16 stellen statt Startabbruch
             fa_fixed_v = flash_attn == "off" and cache_type_v != "f16"
