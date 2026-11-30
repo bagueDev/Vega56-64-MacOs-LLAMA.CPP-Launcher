@@ -24,7 +24,7 @@ Wenn du eine AMD RX Vega 56 oder 64 hast und damit lokal große Sprachmodelle (L
 
 * Modelle per WebUI auswählen und starten
 * Automatische Vulkan-Beschleunigung
-* Stabile eGPU-Inference dank Power-Limit ([VegaPPT](vegappt/README.md))
+* Stabile eGPU-Inference dank Power-Limit ([VegaPPT](https://github.com/bagueDev/Vega-Power-Limit-macOS-Intel))
 * Integrierter Chat – oder nutze den nativen llama-server
 * MCP Support für Model Context Protocol
 * Jinja für Tool-Use / Function Calling
@@ -63,7 +63,7 @@ Zum Vergleich: Eine RTX 3070 mit GDDR6 kommt auf ~448 GB/s – die Vega 56 ist a
 
 ## 🏁 Benchmarks
 
-Gemessen am 30.11.2026 auf einem Mac mini 2018 mit ASUS ROG Strix Vega 56 im Razer Core X, Power-Limit 135 W ([VegaPPT](vegappt/README.md)), Modell **Nemotron-3.5-Bolt-E4B** (Gemma-4-E4B-Basis, UD-Q4_K_XL, 4,7 GB, komplett im VRAM):
+Gemessen am 30.11.2026 auf einem Mac mini 2018 mit ASUS ROG Strix Vega 56 im Razer Core X, Power-Limit 135 W ([VegaPPT](https://github.com/bagueDev/Vega-Power-Limit-macOS-Intel)), Modell **Nemotron-3.5-Bolt-E4B** (Gemma-4-E4B-Basis, UD-Q4_K_XL, 4,7 GB, komplett im VRAM):
 
 | llama.cpp-Build | Einstellung | Prompt-Verarbeitung | Generierung |
 |---|---|---|---|
@@ -83,7 +83,7 @@ Gemessen am 30.11.2026 auf einem Mac mini 2018 mit ASUS ROG Strix Vega 56 im Raz
 | Feature | Beschreibung |
 |---------|--------------|
 | 🚀 **Vulkan Acceleration** | Nutzt AMD Vega GPU für schnelle Inference |
-| 🔥 **eGPU Support** | Vega wird automatisch erkannt; Power-Limit über die Kext [VegaPPT](vegappt/README.md) |
+| 🔥 **eGPU Support** | Vega wird automatisch erkannt; Power-Limit über die Kext [VegaPPT](https://github.com/bagueDev/Vega-Power-Limit-macOS-Intel) |
 | 🔋 **Echte Leistungswerte** | Watt direkt von der Karte (SMU) statt des überhöhten macOS-Werts |
 | 🌐 **Web UI** | Modell-Auswahl, Konfiguration, Server-Status – alles im Browser |
 | 💬 **Integrierter Chat** | Chatte direkt im Browser mit deinem Modell |
@@ -116,7 +116,7 @@ Mit voller Leistung fällt die Vega bei LLM-Inferenz nach Sekunden bis Minuten *
 
 **Ursache sind Lastspitzen, nicht Hitze:** Die Karte fiel bei nur 54 °C schlagartig aus. LLM-Last hält die Vega dauerhaft am Power-Limit (ASUS ROG Strix Vega 56: 220 W). Unter Linux lief dieselbe Karte mit einem Limit von 135 W (LACT) stabil – unter macOS gab es dafür bisher kein Werkzeug.
 
-**[VegaPPT](vegappt/README.md)** ist eine kleine Kext, die unter macOS dasselbe tut wie Linux: Sie schickt der SMU der Karte das Power-Limit und setzt es automatisch bei jedem Einstecken.
+**[VegaPPT](https://github.com/bagueDev/Vega-Power-Limit-macOS-Intel)** ist eine kleine Kext, die unter macOS dasselbe tut wie Linux: Sie schickt der SMU der Karte das Power-Limit und setzt es automatisch bei jedem Einstecken. Inzwischen ist VegaPPT ein **eigenes Projekt** – mit Menüleisten-App, Profilen (LLM 135 W · Spiele 200 W · Leise 110 W) und Umschalten ohne `sudo`.
 
 | Gemessen (Mac mini 2018, Razer Core X, Strix Vega 56) | ohne Limit | mit VegaPPT 135 W |
 |---|---|---|
@@ -132,7 +132,7 @@ Der Launcher zeigt an, ob das Limit aktiv ist, und warnt, wenn nicht:
 
 `egpu-alive` ist seit Version 2.0 entfernt: Es hält die Karte nur wach, begrenzt aber keine Leistung und hat die Abstürze im Test nicht verhindert.
 
-➜ **[Anleitung: VegaPPT installieren](vegappt/README.md)** · **[Alle Messwerte, Diagramme & Rohdaten](BENCHMARKS.md)**
+➜ **[Anleitung: VegaPPT installieren](https://github.com/bagueDev/Vega-Power-Limit-macOS-Intel#installation)** · **[Alle Messwerte, Diagramme & Rohdaten](BENCHMARKS.md)**
 
 ---
 
@@ -185,7 +185,7 @@ Der alte Launcher `AMD-VegaLLM.py` ist seit Version 2.0 entfernt; die letzte Ver
 - **Mac OS Intel mit AMD Vega 56/64** (aktuell) **ODER** macOS mit AMD eGPU
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) **v0.6.0 (b11429)** (gebaut mit `cmake -DGGML_VULKAN=ON ..`)
 - Python 3.10+ (keine zusätzlichen Pakete nötig)
-- **Empfohlen für die Vega:** [VegaPPT](vegappt/README.md) für ein stabiles Power-Limit
+- **Empfohlen für die Vega:** [VegaPPT](https://github.com/bagueDev/Vega-Power-Limit-macOS-Intel) für ein stabiles Power-Limit
 
 ### 2. Installation
 
@@ -219,7 +219,7 @@ make -j$(nproc)  # Linux: nproc, macOS: sysctl -n hw.ncpu
 
 ### 4. VegaPPT installieren (empfohlen)
 
-Ohne Power-Limit kann die Vega unter LLM-Last abstürzen. Die Kext **VegaPPT** setzt das Limit automatisch, sobald die Vega erkannt wird – Anleitung: **[vegappt/README.md](vegappt/README.md)**. Die fertige Kext liegt jedem Release als `VegaPPT.kext.zip` bei.
+Ohne Power-Limit kann die Vega unter LLM-Last abstürzen. Die Kext **VegaPPT** setzt das Limit automatisch, sobald die Vega erkannt wird. Sie ist ein eigenes Projekt: **[Vega-Power-Limit-macOS-Intel](https://github.com/bagueDev/Vega-Power-Limit-macOS-Intel#installation)** – dort gibt es Anleitung, fertige Kext und Menüleisten-App. Der Launcher erkennt VegaPPT von selbst und zeigt Limit und echte Leistung an. Wer schon VegaPPT 1.1.0 aus einem älteren Launcher-Release installiert hat, muss nichts ändern.
 
 ### 5. Konfiguration
 
@@ -331,7 +331,7 @@ Neben dem Chat zeigt der Launcher live, was das Modell und die Hardware gerade t
 
 - **Token-Monitor:** Tokens/s, Prompt- und Antwort-Tokens, Antwortzeit und Kontext-Auslastung – aktualisiert sich schon während des Streamings
 - **Sensoren:** GPU-Temperatur, VRAM (belegt / gesamt), Lüfter, CPU- und GPU-Last, freier RAM und RAM des Modells
-- **Power:** echte Leistung / aktives Limit von der Karte (hier `3 / 135 W` im Leerlauf), wenn [VegaPPT](vegappt/README.md) installiert ist
+- **Power:** echte Leistung / aktives Limit von der Karte (hier `3 / 135 W` im Leerlauf), wenn [VegaPPT](https://github.com/bagueDev/Vega-Power-Limit-macOS-Intel) installiert ist
 
 ---
 ### 🔗 API Integration
@@ -415,7 +415,7 @@ Und das Beste: **Es ist alles lokal und privat.** Kein Code verlässt deine Masc
 → Modell-Verzeichnis prüfen. Nur `.gguf` Dateien werden geladen.
 
 ### ❌ "eGPU getrennt während Inference" / `DeviceLost` / Mac hängt
-→ Die Vega fällt bei voller Leistung vom Bus. **[VegaPPT](vegappt/README.md) installieren** (Power-Limit 135 W)
+→ Die Vega fällt bei voller Leistung vom Bus. **[VegaPPT](https://github.com/bagueDev/Vega-Power-Limit-macOS-Intel) installieren** (Power-Limit 135 W)
 → Im Launcher prüfen: eGPU-Bereich zeigt „Power-Limit 135 W aktiv (VegaPPT)“
 
 ### ❌ "Out of Memory"
@@ -430,7 +430,7 @@ Und das Beste: **Es ist alles lokal und privat.** Kein Code verlässt deine Masc
 
 ### ❌ Absturz unter LLM-Last trotz niedriger Temperatur
 → Kein Hitzeproblem, sondern Lastspitzen am Power-Limit – siehe [Stabilität](#-stabilität-abstürze-unter-llm-last--gelöst-mit-vegappt)
-→ Lösung: [VegaPPT](vegappt/README.md); egpu-alive, BIOS-Schalter und Soft-PowerPlay-Tabellen helfen nicht
+→ Lösung: [VegaPPT](https://github.com/bagueDev/Vega-Power-Limit-macOS-Intel); egpu-alive, BIOS-Schalter und Soft-PowerPlay-Tabellen helfen nicht
 
 ### ❌ VRAM-Anzeige zeigt nur ~4 GB
 → Behoben in 2.0: Die Gesamtgröße kommt jetzt aus `VRAM,totalMB` (8176 MiB bei der Vega 56)
@@ -445,7 +445,7 @@ Für die vollständige Einrichtung – Vulkan-Kompilierung, llama.cpp Build-Opti
 ➜ **[Vega56 LLM – Handbuch & Konfigurationsreferenz](Vega56%20LLM%20%E2%80%93%20Handbuch%20%26%20Konfigurationsreferenz.md)**
 
 > Enthält: Vulkan-Build auf macOS Intel, llama.cpp Flags, eGPU-Setup, empfohlene Startparameter und mehr.
-> Für das Power-Limit der Vega: **[vegappt/README.md](vegappt/README.md)** · Messprotokoll: **[BENCHMARKS.md](BENCHMARKS.md)**
+> Für das Power-Limit der Vega: **[VegaPPT](https://github.com/bagueDev/Vega-Power-Limit-macOS-Intel)** · Messprotokoll: **[BENCHMARKS.md](BENCHMARKS.md)**
 
 ---
 

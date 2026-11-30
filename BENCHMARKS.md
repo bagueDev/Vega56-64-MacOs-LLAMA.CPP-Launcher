@@ -1,6 +1,6 @@
 # Benchmarks & Stabilitätstest – Vega 56 unter macOS
 
-Messprotokoll vom **30. November 2026**: Warum die Vega 56 als eGPU unter LLM-Last abstürzt, was nicht hilft und wie viel Leistung das Power-Limit mit [VegaPPT](vegappt/README.md) kostet.
+Messprotokoll vom **30. November 2026**: Warum die Vega 56 als eGPU unter LLM-Last abstürzt, was nicht hilft und wie viel Leistung das Power-Limit mit [VegaPPT](https://github.com/bagueDev/Vega-Power-Limit-macOS-Intel) kostet.
 
 **Kurzfassung:** Ohne Limit fällt die Karte nach 18–51 Sekunden Volllast vom PCIe-Bus, bei nur 54–55 °C. Mit VegaPPT und 135 W lief sie 11,4 Minuten Dauerlast ohne Ausfall – bei rund 7 % weniger Tempo. Beim Tempo zählen außerdem der llama.cpp-Build und zwei Einstellungen: Mit Build b12849, **Flash Attention aus** und **U-Batch 512** verarbeitet die Vega Prompts mit **675 Token/s** statt 44 ([Build & Einstellungen](#llamacpp-build--einstellungen)).
 
@@ -187,7 +187,7 @@ Unter Last ist der macOS-Wert also ziemlich genau um den Faktor 2,55 überhöht.
 | **Soft-PowerPlay-Tabelle** (`PP_PhmSoftPowerPlayTable` per codeless Kext, wie VGTab) | 1. nur Socket-Limit 135 W: GPU startet nicht (`TTL::initialize() Failed`, `PPLIB: Failed initialization`) · 2. alle drei Limits 135 W: eGPU wird als „unsupported“ ausgeworfen · 3. **unveränderte** Originaltabelle: wieder `TTL::initialize() Failed` → der Treiber von macOS 15 nimmt bei der eGPU gar keine Soft-Tabelle an |
 | **BIOS mit geänderter Tabelle flashen** | nicht möglich, Vega prüft die BIOS-Signatur |
 
-**Was geholfen hat:** das Power-Limit direkt über das SMU-Postfach setzen, wie es Linux `amdgpu` tut – umgesetzt in [VegaPPT](vegappt/README.md).
+**Was geholfen hat:** das Power-Limit direkt über das SMU-Postfach setzen, wie es Linux `amdgpu` tut – umgesetzt in [VegaPPT](https://github.com/bagueDev/Vega-Power-Limit-macOS-Intel).
 
 ---
 

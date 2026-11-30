@@ -981,7 +981,7 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   </div>
   <div class="egpu-gpu" id="egpuGpu">GPU wird gesucht...</div>
   <div class="egpu-warn" id="egpuWarn">⚠ Kein Power-Limit aktiv – die Vega kann unter LLM-Last vom Bus fallen
-    (Absturz). Abhilfe: VegaPPT-Kext, siehe vegappt/README.md.</div>
+    (Absturz). Abhilfe: <a href="https://github.com/bagueDev/Vega-Power-Limit-macOS-Intel" target="_blank" style="color:inherit;">VegaPPT</a> installieren.</div>
 </div>
 
 <!-- VERZEICHNISSE -->
@@ -3047,7 +3047,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                    "(q4_0/q8_0 liefert bei Gemma unbrauchbare Antworten).")
             if gpu_available and not (vegappt_status(with_power=False) or {}).get("limit"):
                 _note("⚠ Kein Power-Limit aktiv – die Vega kann unter Last vom Bus fallen. "
-                      "Abhilfe: VegaPPT-Kext (vegappt/README.md).")
+                      "Abhilfe: VegaPPT installieren – https://github.com/bagueDev/Vega-Power-Limit-macOS-Intel")
             try:
                 with proc_lock:
                     server_process = subprocess.Popen(

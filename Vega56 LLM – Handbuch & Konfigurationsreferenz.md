@@ -243,7 +243,7 @@ Browser öffnet sich automatisch:
 |---------|--------|
 | Modell lädt nicht | SSD‑Pfad prüfen |
 | Nur CPU erkannt | eGPU beim Boot angeschlossen? |
-| Absturz unter LLM-Last (`DeviceLost`, Mac hängt) | Power-Limit fehlt → [VegaPPT](vegappt/README.md) installieren |
+| Absturz unter LLM-Last (`DeviceLost`, Mac hängt) | Power-Limit fehlt → [VegaPPT](https://github.com/bagueDev/Vega-Power-Limit-macOS-Intel) installieren |
 | Server startet nicht | Port prüfen |
 | macOS Warnung | `xattr -dr com.apple.quarantine` |
 | Chat verbindet nicht | Warten bis grün |
