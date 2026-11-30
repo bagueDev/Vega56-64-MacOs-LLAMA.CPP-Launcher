@@ -20,7 +20,7 @@ Da macOS AMD‑GPUs nicht nativ über Metal für Compute freigibt, wird **llama.
 | **macOS** | Sequoia 15.7.4 (24G517)
 | **llama.cpp** | Kompiliert mit `GGML_VULKAN=ON`, `GGML_METAL=OFF` |
 | **MoltenVK** | v1.4+ via Homebrew |
-| **Launcher** | `AMD-VegaLLM.py` (Python 3, keine Dependencies) |
+| **Launcher** | `bagueDEV_Launcher.py` (Python 3, keine Dependencies) |
 
 **Warum nicht Metal?**  
 macOS erlaubt eGPUs keinen direkten Metal‑Compute‑Zugriff für Drittanbieter‑Apps.  
@@ -78,7 +78,7 @@ ggml_vulkan: 1 = Intel(R) UHD Graphics 630 (MoltenVK) | uma: 1 | fp16: 1
 ### **3.1 Starten**
 
 ```bash
-python3 ~/AMD-VegaLLM.py
+python3 bagueDEV_Launcher.py
 ```
 
 Browser öffnet sich automatisch:  
@@ -241,6 +241,7 @@ Browser öffnet sich automatisch:
 |---------|--------|
 | Modell lädt nicht | SSD‑Pfad prüfen |
 | Nur CPU erkannt | eGPU beim Boot angeschlossen? |
+| Absturz unter LLM-Last (`DeviceLost`, Mac hängt) | Power-Limit fehlt → [VegaPPT](vegappt/README.md) installieren |
 | Server startet nicht | Port prüfen |
 | macOS Warnung | `xattr -dr com.apple.quarantine` |
 | Chat verbindet nicht | Warten bis grün |
@@ -287,7 +288,7 @@ source ~/.zshrc
 
 | Funktion | Befehl |
 |----------|--------|
-| Launcher starten | `python3 ~/AMD-VegaLLM.py` |
+| Launcher starten | `python3 bagueDEV_Launcher.py` |
 | Browser | http://localhost:9999 |
 | API | http://localhost:8080/v1 |
 | Modelle | `//` |

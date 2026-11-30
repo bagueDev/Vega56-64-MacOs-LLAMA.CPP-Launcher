@@ -10,7 +10,7 @@
 ![AMD Vega](https://img.shields.io/badge/AMD-RX_Vega_56/64-purple?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.10+-blue?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
-![v1.3](https://img.shields.io/badge/Version-1.3-green?style=flat-square)
+![v2.0](https://img.shields.io/badge/Version-2.0-green?style=flat-square)
 
 **Web-basierter Launcher für llama.cpp mit eGPU Support**
 
@@ -24,7 +24,7 @@ Wenn du eine AMD RX Vega 56 oder 64 hast und damit lokal große Sprachmodelle (L
 
 * Modelle per WebUI auswählen und starten
 * Automatische Vulkan-Beschleunigung
-* eGPU-Unterstützung für unterbrechungsfreie Inference
+* Stabile eGPU-Inference dank Power-Limit ([VegaPPT](vegappt/README.md))
 * Integrierter Chat – oder nutze den nativen llama-server
 * MCP Support für Model Context Protocol
 * Jinja für Tool-Use / Function Calling
@@ -66,7 +66,8 @@ Zum Vergleich: Eine RTX 3070 mit GDDR6 kommt auf ~448 GB/s – die Vega 56 ist a
 | Feature | Beschreibung |
 |---------|--------------|
 | 🚀 **Vulkan Acceleration** | Nutzt AMD Vega GPU für schnelle Inference |
-| 🔥 **eGPU Support** | Integriert mit `egpu-alive` für stabile eGPU-Verbindung |
+| 🔥 **eGPU Support** | Vega wird automatisch erkannt; Power-Limit über die Kext [VegaPPT](vegappt/README.md) |
+| 🔋 **Echte Leistungswerte** | Watt direkt von der Karte (SMU) statt des überhöhten macOS-Werts |
 | 🌐 **Web UI** | Modell-Auswahl, Konfiguration, Server-Status – alles im Browser |
 | 💬 **Integrierter Chat** | Chatte direkt im Browser mit deinem Modell |
 | 🦙 **Native UI** | Alternativ: Öffne den original llama-server Chat |
@@ -90,14 +91,29 @@ Die Anzahl der **GPU Layers** bestimmt, wie viel vom Modell auf der GPU läuft:
 
 > **Empfehlung**: Starte mit `20` und erhöhe schrittweise bis `35`. Wenn Out-of-Memory → reduzieren.
 
-> > **⚠️ Thermische Warnung**: Vega 56/64 erreicht bei Volllast (besonders unter Linux) Junction-Temps von **110°C**. Dies kann zu Abstürzen führen. egpu-alive verlängert die Zeit, aber das Problem bleibt bestehen.Alternativ: GPU Layers reduzieren oder bessere Kühlung sicherstellen.
+---
 
-> **Lösung unter Linux**: Das Powerlimit auf **145 Watt** reduzieren (z.B. via LACT TOOL`). Dies sorgt für stabile Laufzeiten bei gleichzeitig guter Performance. Da ich das am Mac nicht mehr testen kann, müsstet Ihr mal suchen ob es mittlerweile eine alternatives Tool für macOS Intel existiert.  Alternativ: GPU Layers reduzieren oder bessere Kühlung sicherstellen.
+## ⚡ Stabilität: Abstürze unter LLM-Last – gelöst mit VegaPPT
 
+Mit voller Leistung fällt die Vega bei LLM-Inferenz nach Sekunden bis Minuten **vom PCIe-Bus** (llama.cpp: `DeviceLost`, danach hängt macOS). Spiele und Videoschnitt laufen stabil – das Problem tritt nur bei Compute-Last auf, auch unter Windows.
+
+**Ursache sind Lastspitzen, nicht Hitze:** Die Karte fiel bei nur 54 °C schlagartig aus. LLM-Last hält die Vega dauerhaft am Power-Limit (ASUS ROG Strix Vega 56: 220 W). Unter Linux lief dieselbe Karte mit einem Limit von 135 W (LACT) stabil – unter macOS gab es dafür bisher kein Werkzeug.
+
+**[VegaPPT](vegappt/README.md)** ist eine kleine Kext, die unter macOS dasselbe tut wie Linux: Sie schickt der SMU der Karte das Power-Limit und setzt es automatisch bei jedem Einstecken.
+
+| Gemessen (Mac mini 2018, Razer Core X, Strix Vega 56) | ohne Limit | mit VegaPPT 135 W |
+|---|---|---|
+| Volllast bis zum Ausfall | 20–43 s | **kein Ausfall** (11,5 Min.) |
+| Echte Leistung | 220 W | Ø 133 W, max. 140 W |
+| Prompt / Generierung (Gemma 4 E4B Q5) | 49,6 / 29,0 Token/s | 46,0 / 26,8 Token/s (−7 %) |
+
+`egpu-alive` ist seit Version 2.0 entfernt: Es hält die Karte nur wach, begrenzt aber keine Leistung und hat die Abstürze im Test nicht verhindert.
+
+➜ **[Anleitung: VegaPPT installieren](vegappt/README.md)**
 
 ---
 
-## 🆕 Community Launcher – macOS Intel Edition (Beta)
+## 🆕 Community Launcher – macOS Intel Edition
 
 `bagueDEV_Launcher.py` ist der Mac-Port des **bagueDev Community Launchers** aus [V.I.N.CENT](https://github.com/bagueDev/V.I.N.CENT) – mit allen neuen Funktionen, angepasst an Intel-Macs mit AMD-eGPU:
 
@@ -108,9 +124,9 @@ Die Anzahl der **GPU Layers** bestimmt, wie viel vom Modell auf der GPU läuft:
 | CPU-MoE, Reasoning-Format, Sampling-Presets | ✅ |
 | Template-Fixes für Qwen, Gemma, GPT-OSS | ✅ |
 | Ordner-Browser (mit `/Volumes` für externe SSDs) | ✅ |
-| **eGPU:** `egpu-alive` starten/stoppen, Warnung wenn es nicht läuft | ✅ Mac-spezifisch |
+| **Power-Limit-Status:** zeigt, ob VegaPPT das Limit gesetzt hat, und warnt, wenn nicht | ✅ Mac-spezifisch |
 | **GPU-Erkennung:** Vega → `--device Vulkan0`, sonst CPU-Modus | ✅ Mac-spezifisch |
-| **Sensoren:** GPU-Temp, Lüfter, Power, VRAM, Last der eGPU (über `ioreg`) | ✅ Mac-spezifisch |
+| **Sensoren:** GPU-Temp, Lüfter, VRAM, Last der eGPU (über `ioreg`); echte Watt mit VegaPPT | ✅ Mac-spezifisch |
 | **Sprachausgabe** mit macOS-Stimmen (offline), Antwort per **Stopp-Knopf** abbrechen | ✅ |
 | **MCP Proxy** (`--webui-mcp-proxy`): die llama.cpp-WebUI (🦙 Llama) mit einem MCP-Server verbinden, z. B. [V.I.N.C.E.N.T.](https://github.com/bagueDev/V.I.N.CENT) | ✅ |
 
@@ -131,7 +147,7 @@ Der llama-server lauscht standardmäßig nur auf `127.0.0.1`. Für Zugriff aus d
 
 Das Skript sichert vorher die alten Programme und stellt bei einem fehlgeschlagenen Build den alten Stand wieder her.
 
-Der bisherige Launcher `AMD-VegaLLM.py` funktioniert weiterhin.
+Der alte Launcher `AMD-VegaLLM.py` ist seit Version 2.0 entfernt; die letzte Version steckt im [Release 1.3.0](https://github.com/bagueDev/Vega56-64-MacOs-LLAMA.CPP-Launcher/releases/tag/v1.3.0).
 
 ---
 
@@ -141,8 +157,8 @@ Der bisherige Launcher `AMD-VegaLLM.py` funktioniert weiterhin.
 
 - **Mac OS Intel mit AMD Vega 56/64** (aktuell) **ODER** macOS mit AMD eGPU
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) **v0.6.0 (b11429)** (gebaut mit `cmake -DGGML_VULKAN=ON ..`)
-- **egpu-alive** – **Bereits kompiliert im Projektordner!** (macOS Binary: `./egpu-alive`)
-- Python 3.10+
+- Python 3.10+ (keine zusätzlichen Pakete nötig)
+- **Empfohlen für die Vega:** [VegaPPT](vegappt/README.md) für ein stabiles Power-Limit
 
 ### 2. Installation
 
@@ -152,7 +168,7 @@ git clone https://github.com/bagueDev/Vega56-64-MacOs-LLAMA.CPP-Launcher.git
 cd Vega56-64-MacOs-LLAMA.CPP-Launcher
 
 # Launcher starten
-python3 AMD-VegaLLM.py
+python3 bagueDEV_Launcher.py
 ```
 
 ### 3. llama.cpp herunterladen & kompilieren (Empfohlen: v0.6.0 / b11429)
@@ -174,102 +190,31 @@ make -j$(nproc)  # Linux: nproc, macOS: sysctl -n hw.ncpu
 
 > **Ergebnis**: `~/llama.cpp/build/bin/llama-server` ist jetzt bereit.
 
-### 4. egpu-alive erstellen (macOS)
+### 4. VegaPPT installieren (empfohlen)
 
-**Swift-Datei anlegen:**
-```bash
-cat > ~/egpu-alive.swift << 'EOF'
-import Cocoa
-import Metal
-import MetalKit
-
-class AppDelegate: NSObject, NSApplicationDelegate {
-    var window: NSWindow!
-    var mtkView: MTKView!
-
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        var vegaDevice: MTLDevice?
-        for device in MTLCopyAllDevices() {
-            if device.isRemovable { vegaDevice = device; break }
-        }
-        guard let device = vegaDevice else { print("Keine eGPU!"); return }
-        print("Nutze: \(device.name)")
-        window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1, height: 1),
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        mtkView = MTKView(frame: window.contentRect(forFrameRect: window.frame), device: device)
-        mtkView.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-        mtkView.isPaused = false
-        mtkView.enableSetNeedsDisplay = false
-        mtkView.preferredFramesPerSecond = 1
-        window.contentView = mtkView
-        window.orderFront(nil)
-    }
-}
-let app = NSApplication.shared
-let delegate = AppDelegate()
-app.delegate = delegate
-app.run()
-EOF
-```
-
-**Kompilieren:**
-```bash
-swiftc ~/egpu-alive.swift -framework Cocoa -framework Metal -framework MetalKit -o ~/egpu-alive
-```
-
-**Erwartete Ausgabe nach dem Start:**
-```
-Nutze: AMD Radeon RX Vega 56
-```
-Wenn `AMD Radeon RX Vega 56` erscheint, ist die eGPU aktiv und wird gehalten.
-
-
-> ## egpu-alive – Was macht das?
-
-egpu-alive ist ein Hilfsprogramm für macOS/Linux, das verhindert, dass **eGPUs während der Nutzung getrennt werden**:
-
-- **Heartbeat/Timer**: Sendet regelmäßige Signale an die eGPU
-- **Verhindert Sleep/Idle**: Hält die eGPU aktiv
-- **Überwacht Verbindung**: Prüft, ob die eGPU noch erreichbar ist
-
-> **Wichtig für Vega 56/64**: eGPU-Verbindungen können bei Volllast abbrechen. egpu-alive hält die Verbindung aktiv. Ohne es: Risiko von Disconnects. Mit es: Stabile Inference.
-
-**Im Projektordner bereits enthalten:**
-- ✅ `egpu-alive` – Kompilierte Binary (macOS Swift)
-- ✅ `egpu-alive.swift` – Quellcode
-- 
-
-**Nutzung:**
-```bash
-# macOS (Binary ist bereits im Ordner)
-cd /Verzeichnis
-./egpu-alive &
-
-# Oder via Launcher-Button: "▶ egpu-alive starten"
-```
-
+Ohne Power-Limit kann die Vega unter LLM-Last abstürzen. Die Kext **VegaPPT** setzt das Limit automatisch, sobald die Vega erkannt wird – Anleitung: **[vegappt/README.md](vegappt/README.md)**. Die fertige Kext liegt jedem Release als `VegaPPT.kext.zip` bei.
 
 ### 5. Konfiguration
 
-Bearbeite die Konstanten am Anfang von `AMD-VegaLLM.py`:
+Beim ersten Start legt der Launcher `config.json` mit den gefundenen Pfaden an (Vorlage: `config.example.json`):
 
-```python
-LLAMA_CPP_DIR   = str(Path.home() / "llama.cpp")
-LLAMA_SERVER    = str(Path.home() / "llama.cpp/build/bin/llama-server")
-EGPU_ALIVE_BIN  = str(Path.home() / "egpu-alive")
-DEFAULT_MODELS  = "/Pfad/zu/deinen/Modellen"
-LAUNCHER_PORT   = 9999
-SERVER_PORT     = 8080
+```json
+{
+  "llama_builds": {
+    "Stabil": "~/llama.cpp/build/bin/llama-server",
+    "Neu (llama.cpp-new)": "~/llama.cpp-new/build/bin/llama-server"
+  },
+  "models_dir": ["~/AI_Models", "/Volumes/DeineSSD/AI_Models"],
+  "server_host": "127.0.0.1",
+  "launcher_port": 9999,
+  "server_port": 8080
+}
 ```
 
 ### 6. Starten
 
 ```bash
-python3 AMD-VegaLLM.py
+python3 bagueDEV_Launcher.py
 ```
 
 Der Browser öffnet sich automatisch auf `http://localhost:9999`.
@@ -314,7 +259,7 @@ Je nach Modell brauchst du unterschiedliche Chat-Templates:
 
 ---
 
-## Neue Features in v1.1
+## Weitere Funktionen
 
 ### 🔧 MCP Support (Model Context Protocol)
 Aktiviert durch `--webui-mcp-proxy` Flag. Ermöglicht:
@@ -347,16 +292,13 @@ Deine Gespräche gehen nicht verloren:
 
 ---
 
-### 🔌 MCP Server – direkt im Launcher
+### 🔌 MCP über die llama.cpp-WebUI
 
-Der Launcher unterstützt das **Model Context Protocol (MCP)** – du kannst MCP-Server direkt einbinden und nutzen:
+Mit der Option **„MCP Proxy“** (`--webui-mcp-proxy`) verbindet sich die llama.cpp-WebUI (🦙 Llama) mit einem MCP-Server – vorgesehen ist [V.I.N.C.E.N.T.](https://github.com/bagueDev/V.I.N.CENT), der separat läuft:
 
 * Verbinde Tools, APIs oder lokale Dienste per MCP
-* Der Launcher erkennt laufende MCP-Server automatisch
 * Ideal für Tool-Use und Function Calling in Kombination mit Jinja-Templates
 * Erweitert den Chat um echte Werkzeuge – Dateizugriff, Websuche, eigene Scripts und mehr
-
-MCP macht aus dem einfachen Chat-Interface einen vollwertigen lokalen AI-Agenten – ganz ohne Cloud.
 
 ### 📊 Kontext-Anzeige korrigiert
 - Zeigt jetzt den tatsächlichen Kontext-Wert aus dem Modell
@@ -444,8 +386,9 @@ Und das Beste: **Es ist alles lokal und privat.** Kein Code verlässt deine Masc
 ### ❌ "Keine .gguf Dateien gefunden"
 → Modell-Verzeichnis prüfen. Nur `.gguf` Dateien werden geladen.
 
-### ❌ "eGPU getrennt während Inference"
-→ `egpu-alive` starten im Launcher (falls eGPU genutzt)
+### ❌ "eGPU getrennt während Inference" / `DeviceLost` / Mac hängt
+→ Die Vega fällt bei voller Leistung vom Bus. **[VegaPPT](vegappt/README.md) installieren** (Power-Limit 135 W)
+→ Im Launcher prüfen: eGPU-Bereich zeigt „Power-Limit 135 W aktiv (VegaPPT)“
 
 ### ❌ "Out of Memory"
 → **GPU Layers reduzieren** (z.B. von 35 auf 20)
@@ -454,14 +397,15 @@ Und das Beste: **Es ist alles lokal und privat.** Kein Code verlässt deine Masc
 → Quantisiertes Modell nutzen (Q5_K_M, Q4_K_M, etc.)
 
 ### ❌ "Gemma 4 läuft nicht"
-→ Cache-Typen auf `f16` stellen (automatisch in v1.1)
+→ Cache-Typen auf `f16` stellen (macht der Launcher automatisch)
 → GPU Layers auf 0-20 reduzieren
 
-### ❌ "Junction Temp 110°C / Absturz"
-→ **Thermisches Problem!** Vega 56/64 wird bei Volllast sehr heiß
-→ GPU Layers reduzieren (weniger Last auf GPU)
-→ Bessere Kühlung sicherstellen
-→ egpu-alive verlängert die Zeit, aber das Problem bleibt
+### ❌ Absturz unter LLM-Last trotz niedriger Temperatur
+→ Kein Hitzeproblem, sondern Lastspitzen am Power-Limit – siehe [Stabilität](#-stabilität-abstürze-unter-llm-last--gelöst-mit-vegappt)
+→ Lösung: [VegaPPT](vegappt/README.md); egpu-alive, BIOS-Schalter und Soft-PowerPlay-Tabellen helfen nicht
+
+### ❌ VRAM-Anzeige zeigt nur ~4 GB
+→ Behoben in 2.0: Die Gesamtgröße kommt jetzt aus `VRAM,totalMB` (8176 MiB bei der Vega 56)
 
 ---
 ---
@@ -473,6 +417,7 @@ Für die vollständige Einrichtung – Vulkan-Kompilierung, llama.cpp Build-Opti
 ➜ **Vega56 LLM – Handbuch & Konfigurationsreferenz**
 
 > Enthält: Vulkan-Build auf macOS Intel, llama.cpp Flags, eGPU-Setup, empfohlene Startparameter und mehr.
+> Für das Power-Limit der Vega: **[vegappt/README.md](vegappt/README.md)**
 ---
 <img width="2538" height="1306" alt="Bildschirmfoto 2026-03-09 um 23 02 56" src="https://github.com/user-attachments/assets/dfb5039a-e287-46a1-94ab-5b72243e9f67" />
 
@@ -486,7 +431,7 @@ Für die vollständige Einrichtung – Vulkan-Kompilierung, llama.cpp Build-Opti
 ├─────────────────────────────────────────────┤
 │  Entwickelt von bagueDev                   │
 ├─────────────────────────────────────────────┤
-│  eGPU Status: ● AMD Vega 56/64 aktiv       │
+│  eGPU: ● Power-Limit 135 W aktiv (VegaPPT) │
 ├─────────────────────────────────────────────┤
 │  Modell wählen:                             │
 │  ┌─────────────────────────────────────┐   │
@@ -511,7 +456,8 @@ MIT License – frei nutzbar und modifizierbar.
 ## Credits
 
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) – Das Herzstück
-- [egpu-alive](https://github.com/leon/mac-egpu) – eGPU Stabilität
+- [Linux amdgpu](https://github.com/torvalds/linux/tree/master/drivers/gpu/drm/amd/pm/powerplay) – Vorlage für das SMU-Power-Limit in VegaPPT
+- [LACT](https://github.com/ilya-zlobintsev/LACT) – Power-Limit unter Linux, der Vergleichswert für VegaPPT
 - Community für Testing & Feedback ❤️
 
 ---

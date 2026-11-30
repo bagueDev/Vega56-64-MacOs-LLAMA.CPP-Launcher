@@ -4,7 +4,6 @@
     "Neu (llama.cpp-new)": "~/llama.cpp-new/build/bin/llama-server"
   },
   "models_dir": ["~/AI_Models", "/Volumes/DeineSSD/AI_Models"],
-  "egpu_alive": "./egpu-alive",
   "server_host": "127.0.0.1",
   "launcher_port": 9999,
   "server_port": 8080

@@ -27,13 +27,12 @@ LAUNCHER_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(LAUNCHER_DIR, "config.json")
 
 def _load_config():
-    # macOS-Intel-Defaults: llama.cpp in ~/llama.cpp, egpu-alive liegt im Projektordner
+    # macOS-Intel-Defaults: llama.cpp in ~/llama.cpp
     home = os.path.expanduser("~")
     defaults = {
         "llama_server": os.path.join(home, "llama.cpp", "build", "bin", "llama-server"),
         "llama_cpp_dir": os.path.join(home, "llama.cpp"),
         "models_dir": os.path.join(home, "AI_Models"),
-        "egpu_alive": os.path.join(LAUNCHER_DIR, "egpu-alive"),
         "server_host": "127.0.0.1",
         "launcher_port": 9999,
         "server_port": 8080,
@@ -50,7 +49,7 @@ def _load_config():
 
 _cfg = _load_config()
 LLAMA_CPP_DIR = os.path.expanduser(_cfg["llama_cpp_dir"])
-VERSION = "1.9.0-mac.1"
+VERSION = "2.0.0"
 LLAMA_SERVER = os.path.expanduser(_cfg["llama_server"])
 
 
@@ -92,12 +91,10 @@ def _tilde(path):
 def _write_initial_config():
     """Erster Start ohne config.json: Datei mit den gefundenen Builds anlegen, damit
     alle Pfade an einer sichtbaren Stelle stehen und dort angepasst werden können."""
-    egpu = _cfg["egpu_alive"]
     cfg = {
         "llama_builds": {b["name"]: _tilde(b["server"]) for b in BUILDS} or {"Stabil": _tilde(LLAMA_SERVER)},
         "models_dir": [_tilde(os.path.expanduser(d)) for d in
                        (_cfg["models_dir"] if isinstance(_cfg["models_dir"], list) else [_cfg["models_dir"]])],
-        "egpu_alive": "./" + os.path.basename(egpu) if os.path.dirname(egpu) == LAUNCHER_DIR else _tilde(egpu),
         "server_host": _cfg["server_host"],
         "launcher_port": _cfg["launcher_port"],
         "server_port": _cfg["server_port"],
@@ -123,7 +120,6 @@ def _build_for(name):
     return BUILDS[0] if BUILDS else {"name": "", "server": LLAMA_SERVER, "version": "", "root": LLAMA_CPP_DIR}
 _raw_models = _cfg["models_dir"]
 DEFAULT_MODELS = [os.path.expanduser(d) for d in (_raw_models if isinstance(_raw_models, list) else [_raw_models])]
-EGPU_ALIVE_BIN = os.path.join(LAUNCHER_DIR, os.path.expanduser(_cfg["egpu_alive"]))  # relativ = zum Launcher-Ordner
 SERVER_HOST = _cfg["server_host"]
 LAUNCHER_PORT = _cfg["launcher_port"]
 SERVER_PORT = _cfg["server_port"]
@@ -152,7 +148,6 @@ def _cors_headers(handler):
         handler.send_header("Vary", "Origin")
 
 server_process = None
-egpu_process = None
 proc_lock = threading.Lock()
 # Server-Log: ein Reader-Thread leert stderr laufend (sonst blockiert llama-server,
 # sobald der Pipe-Puffer voll ist); /api/status liefert die neuen Zeilen aus.
@@ -247,8 +242,54 @@ def _first(stats, *keys):
     return None
 
 
+_vram_cache = {"t": 0.0, "val": None}
+
+
+def amd_vram_total_mb(max_age=30):
+    """Gesamt-VRAM der AMD-GPU in MiB aus "VRAM,totalMB" am PCI-Eintrag (Vega 56: 8176).
+    "vramFreeBytes" des Treibers ist nicht gesamt minus belegt, sondern schwankt
+    (z. B. 3,8 GB frei bei 0,1 GB belegt) – belegt + frei ergab mal 8, mal 4 GB."""
+    now = time.monotonic()
+    if now - _vram_cache["t"] < max_age:
+        return _vram_cache["val"]
+    import plistlib
+
+    def walk(nodes):
+        for node in nodes:
+            yield node
+            yield from walk(node.get("IORegistryEntryChildren", []))
+
+    val = None
+    try:
+        raw = subprocess.run(["ioreg", "-r", "-c", "IOPCIDevice", "-l", "-a"],
+                             capture_output=True, timeout=5).stdout
+        for dev in walk(plistlib.loads(raw)):
+            vid = dev.get("vendor-id")
+            mb = dev.get("VRAM,totalMB")
+            if isinstance(vid, bytes) and vid[:2] == b"\x02\x10" and mb is not None:
+                val = int.from_bytes(mb[:8], "little") if isinstance(mb, bytes) else int(mb)
+                break
+    except Exception:
+        pass
+    _vram_cache.update(t=now, val=val)
+    return val
+
+
+def vegappt_status(with_power=True):
+    """Werte der optionalen VegaPPT-Kext (sysctl debug.vegappt.*), None ohne Kext.
+    power: echte Leistung von der SMU in W; limit: von der SMU übernommenes Limit
+    (0 = noch nicht gesetzt); target: Limit, das die Kext beim Einstecken setzt (0 = aus)."""
+    limit = _sysctl_int("debug.vegappt.limit")
+    if limit is None:
+        return None
+    return {"power": _sysctl_int("debug.vegappt.power") if with_power else None, "limit": limit,
+            "target": _sysctl_int("debug.vegappt.target") or 0}
+
+
 def mac_sensors():
-    """GPU-Werte der AMD-eGPU aus ioreg; welche Felder es gibt, hängt vom Treiber ab."""
+    """GPU-Werte der AMD-eGPU aus ioreg; welche Felder es gibt, hängt vom Treiber ab.
+    Die Leistung kommt von VegaPPT, falls installiert: macOS' "Total Power(W)" ist unter
+    Last um ein Vielfaches zu hoch und taugt nur als grober Anhaltspunkt."""
     data = {"ok": True, "gpu": None, "cpu_load": None}
     try:
         load1 = os.getloadavg()[0]
@@ -271,8 +312,14 @@ def mac_sensors():
         "power": _first(s, "Total Power(W)"),
         "util": _first(s, "GPU Activity(%)", "Device Utilization %"),
         "vram_used": round(used / 1048576) if used is not None else None,
-        "vram_total": round((used + free) / 1048576) if used is not None and free is not None else None,
+        "vram_total": amd_vram_total_mb() or (
+            round((used + free) / 1048576) if used is not None and free is not None else None),
+        "power_src": "macos",
     }
+    ppt = vegappt_status()
+    if ppt:
+        data["gpu"].update(power=ppt["power"], power_src="smu",
+                           power_limit=ppt["limit"], power_target=ppt["target"])
     return data
 
 
@@ -388,8 +435,6 @@ def ram_usage():
     return res
 
 
-def egpu_running():
-    return egpu_process is not None and egpu_process.poll() is None
 
 # Verzeichnisliste: Basis aus config.json (models_dir als String oder Liste),
 # UI-Zugaben (/api/dirs/add) gelten nur für die laufende Sitzung
@@ -626,12 +671,10 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
               border:1px solid var(--border);border-radius:7px;}
   .egpu-label{font-size:0.75rem;flex:1;color:var(--muted);}
   .egpu-label.running{color:var(--green);}
+  .egpu-label.warn{color:var(--accent);}
   .egpu-gpu{font-size:0.65rem;color:var(--muted);margin-top:8px;}
   .egpu-gpu.ok{color:var(--green);}
   .egpu-warn{font-size:0.68rem;color:var(--accent);margin-top:8px;display:none;}
-  .btn-egpu{padding:6px 14px;font-size:0.72rem;border-radius:5px;}
-  .btn-egpu.start{background:var(--green);color:#000;}
-  .btn-egpu.stop{background:transparent;color:var(--muted);border:1px solid var(--border);}
   .model-list{display:flex;flex-direction:column;gap:6px;max-height:260px;overflow-y:auto;
               scrollbar-width:thin;scrollbar-color:var(--border) transparent;}
   .model-item{display:flex;align-items:center;gap:10px;padding:10px 12px;
@@ -718,11 +761,10 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   <div class="egpu-panel">
     <div class="dot" id="egpuDot"></div>
     <div class="egpu-label" id="egpuLabel">Prüfe...</div>
-    <button class="btn-egpu stop" id="btnEgpuStop" onclick="stopEgpu()" style="display:none">■ Stop</button>
-    <button class="btn-egpu start" id="btnEgpuStart" onclick="startEgpu()">▶ egpu-alive starten</button>
   </div>
   <div class="egpu-gpu" id="egpuGpu">GPU wird gesucht...</div>
-  <div class="egpu-warn" id="egpuWarn">⚠ egpu-alive läuft nicht – die eGPU kann während der Inference getrennt werden.</div>
+  <div class="egpu-warn" id="egpuWarn">⚠ Kein Power-Limit aktiv – die Vega kann unter LLM-Last vom Bus fallen
+    (Absturz). Abhilfe: VegaPPT-Kext, siehe vegappt/README.md.</div>
 </div>
 
 <!-- VERZEICHNISSE -->
@@ -1455,31 +1497,22 @@ async function pollEgpu() {
     const was = gpuAvailable;
     gpuAvailable = !!(d.amd_gpu && d.amd_device);
     if (d.amd_device) gpuDevice = d.amd_device;
-    document.getElementById('egpuDot').className = 'dot' + (d.running ? ' running' : '');
+    const ppt = d.ppt, limited = !!(ppt && ppt.limit);
+    document.getElementById('egpuDot').className = 'dot' + (limited ? ' running' : '');
     const label = document.getElementById('egpuLabel');
-    label.className = 'egpu-label' + (d.running ? ' running' : '');
-    label.textContent = d.running ? 'egpu-alive läuft' : (d.binary ? 'egpu-alive läuft nicht' : 'egpu-alive nicht gefunden (config.json → egpu_alive)');
-    document.getElementById('btnEgpuStart').style.display = d.running ? 'none' : '';
-    document.getElementById('btnEgpuStart').disabled = !d.binary;
-    document.getElementById('btnEgpuStop').style.display = d.running ? '' : 'none';
+    label.className = 'egpu-label' + (limited ? ' running' : (gpuAvailable ? ' warn' : ''));
+    label.textContent = !gpuAvailable ? 'Power-Limit: keine Vega angeschlossen'
+      : limited ? 'Power-Limit ' + ppt.limit + ' W aktiv (VegaPPT)'
+      : ppt ? (ppt.target ? 'VegaPPT setzt gleich ' + ppt.target + ' W …' : 'VegaPPT installiert, Auto-Limit aus')
+      : 'Kein Power-Limit – VegaPPT nicht installiert';
     const g = document.getElementById('egpuGpu');
     g.className = 'egpu-gpu' + (gpuAvailable ? ' ok' : '');
     g.textContent = gpuAvailable ? 'AMD-GPU erkannt → ' + gpuDevice + ' (MoltenVK)'
       : (d.amd_gpu ? 'AMD-GPU erkannt, aber nicht in llama-server --list-devices → CPU-Modus'
                    : 'Keine AMD-eGPU → CPU-Modus (' + 'Intel UHD 630 wird bewusst nicht genutzt)');
-    document.getElementById('egpuWarn').style.display = (gpuAvailable && !d.running) ? 'block' : 'none';
+    document.getElementById('egpuWarn').style.display = (gpuAvailable && !limited) ? 'block' : 'none';
     if (was !== gpuAvailable) updatePreview();
   } catch {}
-}
-async function startEgpu() {
-  const r = await fetch('/api/egpu/start', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
-  const d = await r.json();
-  if (!d.ok) addLog('egpu-alive: ' + d.error);
-  pollEgpu();
-}
-async function stopEgpu() {
-  await fetch('/api/egpu/stop', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
-  pollEgpu();
 }
 pollEgpu();
 setInterval(pollEgpu, 3000);
@@ -1539,7 +1572,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') hideAbout();
     <div class="modal-section">Frameworks</div>
     <div class="modal-grid">
       <span class="cat">Inference</span><span class="val">llama.cpp · Vulkan (MoltenVK)</span>
-      <span class="cat">GPU</span><span class="val">AMD Vega 56/64 eGPU · egpu-alive</span>
+      <span class="cat">GPU</span><span class="val">AMD Vega 56/64 eGPU · VegaPPT</span>
       <span class="cat">Server</span><span class="val">Python http.server (nur Standardbibliothek)</span>
       <span class="cat">Sprache</span><span class="val">macOS say · optional Kokoro</span>
       <span class="cat">Basis</span><span class="val">bagueDev Community Launcher (V.I.N.CENT)</span>
@@ -2117,10 +2150,11 @@ HTML_CHAT = r"""<!DOCTYPE html>
       const r = await fetch('/api/sensors', {signal: AbortSignal.timeout(5000)});
       const d = await r.json();
       if (!d.ok) return;
-      const set = (id, txt, cls) => {
+      const set = (id, txt, cls, title) => {
         const el = document.getElementById(id);
         el.textContent = txt;
         el.className = 'sensor-value' + (cls ? ' ' + cls : '');
+        el.title = title || '';
       };
       const g = d.gpu;
       if (g) {
@@ -2133,7 +2167,20 @@ HTML_CHAT = r"""<!DOCTYPE html>
           set('senJunc', g.vram_used != null ? g.vram_used + ' MiB' : '--');
         }
         set('senFan', g.fan != null ? g.fan + ' RPM' : (g.fan_pct != null ? g.fan_pct + ' %' : '--'));
-        set('senPpt', g.power != null ? g.power + ' W' : '--');
+        if (g.power_src === 'smu') {
+          const w = g.power != null ? g.power : '--';
+          if (g.power_target > 0 && !g.power_limit)
+            set('senPpt', w + ' W · kein Limit!', 'hot',
+                'VegaPPT hat das Power-Limit (' + g.power_target + ' W) noch nicht gesetzt');
+          else if (g.power_limit)
+            set('senPpt', w + ' / ' + g.power_limit + ' W', '',
+                'Echte Leistung von der SMU / aktives Power-Limit (VegaPPT)');
+          else
+            set('senPpt', w + ' W', '', 'Echte Leistung von der SMU (VegaPPT), kein Limit gesetzt');
+        } else {
+          set('senPpt', g.power != null ? '≈' + g.power + ' W' : '--', '',
+              'Wert von macOS, unter Last stark überhöht. Echte Werte mit der VegaPPT-Kext.');
+        }
         set('senFanCpu', g.util != null ? g.util + ' %' : '--', g.util != null && g.util > 90 ? 'hot' : '');
       } else {
         ['senGpu','senJunc','senFan','senPpt','senFanCpu'].forEach(id => set(id, '--'));
@@ -2173,7 +2220,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') hideAbout();
     <div class="modal-section">Frameworks</div>
     <div class="modal-grid">
       <span class="cat">Inference</span><span class="val">llama.cpp · Vulkan (MoltenVK)</span>
-      <span class="cat">GPU</span><span class="val">AMD Vega 56/64 eGPU · egpu-alive</span>
+      <span class="cat">GPU</span><span class="val">AMD Vega 56/64 eGPU · VegaPPT</span>
       <span class="cat">Server</span><span class="val">Python http.server (nur Standardbibliothek)</span>
       <span class="cat">Sprache</span><span class="val">macOS say · optional Kokoro</span>
       <span class="cat">Basis</span><span class="val">bagueDev Community Launcher (V.I.N.CENT)</span>
@@ -2420,8 +2467,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         elif path == "/api/egpu/status":
             self.send_json({
-                "running": egpu_running(),
-                "binary": os.path.isfile(EGPU_ALIVE_BIN),
+                "ppt": vegappt_status(with_power=False),
                 "amd_gpu": has_amd_gpu(),
                 "amd_device": amd_vulkan_device() if has_amd_gpu() else None,
             })
@@ -2447,15 +2493,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
 
     def do_POST(self):
-        global server_process, egpu_process, SERVER_PORT, models_dirs
+        global server_process, SERVER_PORT, models_dirs
 
         if self.path.startswith("/api/"):
             if not _is_origin_allowed(self):
                 self.send_json({"ok": False, "error": "Fremde Origin blockiert"}, 403)
                 return
             ctype = self.headers.get("Content-Type", "")
-            if "application/json" not in ctype and self.path in ("/api/start", "/api/stop", "/api/dirs/add", "/api/dirs/remove",
-                                                                  "/api/egpu/start", "/api/egpu/stop"):
+            if "application/json" not in ctype and self.path in ("/api/start", "/api/stop", "/api/dirs/add", "/api/dirs/remove"):
                 self.send_json({"ok": False, "error": "Content-Type application/json erforderlich"}, 403)
                 return
 
@@ -2654,8 +2699,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if force_f16:
                 _note("Architektur " + (arch or "gemma") + " → KV-Cache auf f16 gesetzt "
                                    "(q4_0/q8_0 liefert bei Gemma unbrauchbare Antworten).")
-            if gpu_available and not egpu_running():
-                _note("⚠ egpu-alive läuft nicht – die eGPU kann während der Inference getrennt werden.")
+            if gpu_available and not (vegappt_status(with_power=False) or {}).get("limit"):
+                _note("⚠ Kein Power-Limit aktiv – die Vega kann unter Last vom Bus fallen. "
+                      "Abhilfe: VegaPPT-Kext (vegappt/README.md).")
             try:
                 with proc_lock:
                     server_process = subprocess.Popen(
@@ -2673,25 +2719,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 _stop_process(server_process)
             globals()["_router_mode"] = False
             self.send_json({"ok": True})
-
-        elif self.path == "/api/egpu/start":
-            if not os.path.isfile(EGPU_ALIVE_BIN):
-                self.send_json({"ok": False, "error": "egpu-alive nicht gefunden: " + EGPU_ALIVE_BIN})
-                return
-            with proc_lock:
-                if not egpu_running():
-                    try:
-                        egpu_process = subprocess.Popen([EGPU_ALIVE_BIN], stdout=subprocess.DEVNULL,
-                                                        stderr=subprocess.DEVNULL)
-                    except Exception as e:
-                        self.send_json({"ok": False, "error": str(e)}, 500)
-                        return
-            self.send_json({"ok": True, "running": egpu_running()})
-
-        elif self.path == "/api/egpu/stop":
-            with proc_lock:
-                _stop_process(egpu_process)
-            self.send_json({"ok": True, "running": False})
 
         elif self.path == "/api/mtp-for-model":
             # passenden MTP-Kopf im Modellordner finden: mtp-<Basisname>.gguf, wobei der
@@ -2766,7 +2793,9 @@ def main():
     print(f"Modelle: {', '.join(models_dirs)}")
     for b in BUILDS:
         print(f"llama.cpp:    {b['name']} {b['version']}  ({b['server']})")
-    print(f"egpu-alive:   {EGPU_ALIVE_BIN}" + ("" if os.path.isfile(EGPU_ALIVE_BIN) else "  (nicht gefunden)"))
+    ppt = vegappt_status(with_power=False)
+    print("VegaPPT:      " + (f"Power-Limit {ppt['limit'] or '–'} W (automatisch {ppt['target'] or 'aus'})"
+                              if ppt else "nicht installiert – ohne Power-Limit kann die Vega unter Last abstürzen"))
     print("AMD-GPU:      " + ("erkannt" if has_amd_gpu() else "nicht erkannt → CPU-Modus"))
     print("Ctrl+C zum Beenden\n")
 
@@ -2784,7 +2813,6 @@ def main():
     except KeyboardInterrupt:
         print("\nBeende...")
         _stop_process(server_process)
-        _stop_process(egpu_process)
         httpd.server_close()
 
 

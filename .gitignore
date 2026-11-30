@@ -35,3 +35,8 @@ venv/
 # --- Launcher-Laufzeitdateien ---
 modelfile.ini
 models/
+
+# VegaPPT build output
+vegappt/build/
+vegappt/VegaPPT.kext/
+*.kext.zip

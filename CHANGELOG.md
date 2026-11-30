@@ -1,13 +1,24 @@
 # Changelog
 
-## [Unreleased] – Community Launcher, macOS Intel Edition
+## [2.0.0] - 30 Nov 2026 – Community Launcher, macOS Intel Edition
 
-### Neu
+Der neue Launcher `bagueDEV_Launcher.py` ersetzt `AMD-VegaLLM.py`. Neu ist **VegaPPT**, eine Kext, die unter macOS das Power-Limit der Vega setzt – damit stürzt die Vega unter LLM-Last nicht mehr ab.
+
+### Stabilität: VegaPPT statt egpu-alive
+- **VegaPPT** (`vegappt/`): Kext, die der SMU der Vega das Power-Limit schickt (`PPSMC_MSG_SetPptLimit`, wie Linux `amdgpu`/LACT). Setzt das Limit aus `Info.plist` (Standard 135 W) automatisch 5 s nach dem Erscheinen der Vega, Bedienung über `sysctl debug.vegappt.*`. Anleitung: `vegappt/README.md`, fertige Kext als Release-Asset
+- **Ursache der Abstürze gefunden:** Unter LLM-Last fiel die Vega (ASUS ROG Strix Vega 56, VBIOS-Limit 220 W) nach 20–43 s vom PCIe-Bus – bei 54 °C, also durch Lastspitzen, nicht durch Hitze. Mit 135 W: 11,5 Min. Dauerlast ohne Ausfall, Ø 133 W, rund 7 % langsamer
+- **egpu-alive entfernt** (Binary, Quellcode, Launcher-Bereich, `config.json`-Eintrag): hält die Karte nur wach, verhinderte die Abstürze im Test nicht. Der eGPU-Bereich zeigt stattdessen, ob das Power-Limit aktiv ist, und warnt, wenn nicht; beim Start steht eine Warnung im Log
+- **Alter Launcher `AMD-VegaLLM.py` entfernt** – letzte Version im Release 1.3.0
+- **Echte Leistung in Watt** im Chat (Kachel „Power“, z. B. `134 / 135 W`) direkt von der SMU, wenn VegaPPT installiert ist. Der macOS-Wert „Total Power(W)“ ist unter Last um ein Vielfaches zu hoch (340–560 W) und wird ohne VegaPPT nur noch mit „≈“ angezeigt
+
+### Behoben
+- **VRAM-Anzeige zeigte zeitweise nur ~4 GB:** „belegt + frei“ aus den Treiberwerten schwankt, weil `vramFreeBytes` nicht „gesamt minus belegt“ ist. Die Gesamtgröße kommt jetzt aus `VRAM,totalMB` am PCI-Eintrag (Vega 56: 8176 MiB)
+
+### Neu im Launcher
 - **`bagueDEV_Launcher.py`** – Port des bagueDev Community Launchers 1.9.0 aus [V.I.N.CENT](https://github.com/bagueDev/V.I.N.CENT) für macOS Intel mit AMD-eGPU: Router-Modus, Speculative Decoding (MTP/Draft/N-Gram), CPU-MoE, Reasoning-Format, Sampling-Presets, Template-Fixes (Qwen/Gemma/GPT-OSS), Ordner-Browser, Chat mit Token-Monitor und optionalem Kokoro-TTS
-- **eGPU-Bereich** im Launcher: `egpu-alive` starten/stoppen, Warnung wenn eine AMD-GPU erkannt wird, aber `egpu-alive` nicht läuft
 - **GPU-Erkennung** über `ioreg` (Fallback `system_profiler`): mit Vega `--device Vulkan0`, ohne AMD-GPU automatisch `-ngl 0`
 - **Sensoren** im Chat aus den AMD-Treiberwerten (`ioreg` PerformanceStatistics): GPU-Temperatur, Lüfter, Leistung, VRAM, GPU-Last; dazu CPU-Last
-- **`config.example.json`** für den Mac; ohne `config.json` gelten Standardpfade (`~/llama.cpp`, `~/AI_Models`, `./egpu-alive`)
+- **`config.example.json`** für den Mac; ohne `config.json` gelten Standardpfade (`~/llama.cpp`, `~/AI_Models`)
 
 - **RAM-Anzeige** im Chat: System-RAM (belegt/gesamt) und RAM des Modells (llama-server)
 - **Threads getrennt:** `--threads` (Generierung, Standard = logische Kerne) und `--threads-batch` (Prompt, Standard = physische Kerne). Gemessen auf i7-8700B: 12 Threads 3,6 tok/s statt 3,0 bei 6; Prompt mit 6 Threads 23,6 statt 21,4 tok/s
@@ -32,7 +43,7 @@
 - **Server-Log:** stderr wird jetzt laufend von einem eigenen Thread gelesen. Vorher kam pro Abfrage nur eine Zeile an, und llama-server konnte bei vollem Puffer hängen bleiben
 - Log-Zeilen gehen nicht mehr verloren, wenn der Server beim Start abstürzt
 - **Speculative Decoding „Draft-Modell“ und „N-Gram“** übergaben `draft` bzw. `ngram` – llama-server kennt diese Namen nicht und startete gar nicht. Jetzt `draft-simple` und `ngram-simple`; die N-Gram-Mod-Parameter werden nur noch bei `ngram-mod` gesetzt
-- Prozesse werden mit Timeout beendet (keine Zombies), auch `egpu-alive` beim Beenden des Launchers
+- Prozesse werden mit Timeout beendet (keine Zombies)
 
 ---
 
