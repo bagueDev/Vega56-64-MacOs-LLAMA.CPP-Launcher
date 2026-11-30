@@ -103,9 +103,9 @@ Mit voller Leistung fällt die Vega bei LLM-Inferenz nach Sekunden bis Minuten *
 
 | Gemessen (Mac mini 2018, Razer Core X, Strix Vega 56) | ohne Limit | mit VegaPPT 135 W |
 |---|---|---|
-| Volllast bis zum Ausfall | 20–43 s | **kein Ausfall** (11,5 Min.) |
+| Volllast bis zum Ausfall | 18–51 s | **kein Ausfall** (11,4 Min.) |
 | Echte Leistung | 220 W | Ø 133 W, max. 140 W |
-| Prompt / Generierung (Gemma 4 E4B Q5) | 49,6 / 29,0 Token/s | 46,0 / 26,8 Token/s (−7 %) |
+| Prompt / Generierung (Nemotron-3.5-Bolt-E4B) | 49,6 / 29,0 Token/s | 46,0 / 26,8 Token/s (−7 %) |
 
 Der Launcher zeigt an, ob das Limit aktiv ist, und warnt, wenn nicht:
 
@@ -113,7 +113,7 @@ Der Launcher zeigt an, ob das Limit aktiv ist, und warnt, wenn nicht:
 
 `egpu-alive` ist seit Version 2.0 entfernt: Es hält die Karte nur wach, begrenzt aber keine Leistung und hat die Abstürze im Test nicht verhindert.
 
-➜ **[Anleitung: VegaPPT installieren](vegappt/README.md)**
+➜ **[Anleitung: VegaPPT installieren](vegappt/README.md)** · **[Alle Messwerte, Diagramme & Rohdaten](BENCHMARKS.md)**
 
 ---
 
@@ -424,7 +424,7 @@ Für die vollständige Einrichtung – Vulkan-Kompilierung, llama.cpp Build-Opti
 ➜ **[Vega56 LLM – Handbuch & Konfigurationsreferenz](Vega56%20LLM%20%E2%80%93%20Handbuch%20%26%20Konfigurationsreferenz.md)**
 
 > Enthält: Vulkan-Build auf macOS Intel, llama.cpp Flags, eGPU-Setup, empfohlene Startparameter und mehr.
-> Für das Power-Limit der Vega: **[vegappt/README.md](vegappt/README.md)**
+> Für das Power-Limit der Vega: **[vegappt/README.md](vegappt/README.md)** · Messprotokoll: **[BENCHMARKS.md](BENCHMARKS.md)**
 
 ---
 

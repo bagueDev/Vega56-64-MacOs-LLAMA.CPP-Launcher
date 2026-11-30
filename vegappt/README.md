@@ -10,12 +10,14 @@ Gemessen auf einem Mac mini 2018 mit Razer Core X und ASUS ROG Strix Vega 56:
 
 | | ohne Limit (220 W) | mit VegaPPT (135 W) |
 |---|---|---|
-| Volllast bis zum Ausfall | 20–43 Sekunden | **kein Ausfall** (11,5 Min. Dauerlast) |
+| Volllast bis zum Ausfall | 18–51 Sekunden | **kein Ausfall** (11,4 Min. Dauerlast) |
 | Echte Leistung (SMU) | 220 W | Ø 133 W, max. 140 W |
 | GPU-Takt unter Last | ~1400 MHz | ~1270 MHz |
 | GPU-Temperatur beim Ausfall | 54–55 °C | – (max. 71 °C nach 11 Min.) |
 | Prompt-Verarbeitung (pp2048) | 49,6 Token/s | 46,0 Token/s (−7 %) |
 | Textgenerierung (tg) | 29,0 Token/s | 26,8 Token/s (−7 %) |
+
+Ausführliches Messprotokoll mit Diagrammen und Rohdaten: [BENCHMARKS.md](../BENCHMARKS.md)
 
 **Ursache sind Lastspitzen, nicht Hitze:** Die Karte fällt bei 54 °C schlagartig aus. Compute-Last hält die Vega dauerhaft am Power-Limit (bei der Strix 220 W statt 165 W der Referenzkarte), Spiele sind durch die Bildrate begrenzt. Unter Linux mit 135 W (LACT) lief dieselbe Karte stabil.
 

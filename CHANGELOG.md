@@ -6,7 +6,7 @@ Der neue Launcher `bagueDEV_Launcher.py` ersetzt `AMD-VegaLLM.py`. Neu ist **Veg
 
 ### Stabilität: VegaPPT statt egpu-alive
 - **VegaPPT** (`vegappt/`): Kext, die der SMU der Vega das Power-Limit schickt (`PPSMC_MSG_SetPptLimit`, wie Linux `amdgpu`/LACT). Setzt das Limit aus `Info.plist` (Standard 135 W) automatisch 5 s nach dem Erscheinen der Vega, Bedienung über `sysctl debug.vegappt.*`. Anleitung: `vegappt/README.md`, fertige Kext als Release-Asset
-- **Ursache der Abstürze gefunden:** Unter LLM-Last fiel die Vega (ASUS ROG Strix Vega 56, VBIOS-Limit 220 W) nach 20–43 s vom PCIe-Bus – bei 54 °C, also durch Lastspitzen, nicht durch Hitze. Mit 135 W: 11,5 Min. Dauerlast ohne Ausfall, Ø 133 W, rund 7 % langsamer
+- **Ursache der Abstürze gefunden:** Unter LLM-Last fiel die Vega (ASUS ROG Strix Vega 56, VBIOS-Limit 220 W) nach 18–51 s vom PCIe-Bus – bei 54 °C, also durch Lastspitzen, nicht durch Hitze. Mit 135 W: 11,4 Min. Dauerlast ohne Ausfall, Ø 133 W, rund 7 % langsamer. Messprotokoll: `BENCHMARKS.md`
 - **egpu-alive entfernt** (Binary, Quellcode, Launcher-Bereich, `config.json`-Eintrag): hält die Karte nur wach, verhinderte die Abstürze im Test nicht. Der eGPU-Bereich zeigt stattdessen, ob das Power-Limit aktiv ist, und warnt, wenn nicht; beim Start steht eine Warnung im Log
 - **Alter Launcher `AMD-VegaLLM.py` entfernt** – letzte Version im Release 1.3.0
 - **Echte Leistung in Watt** im Chat (Kachel „Power“, z. B. `134 / 135 W`) direkt von der SMU, wenn VegaPPT installiert ist. Der macOS-Wert „Total Power(W)“ ist unter Last um ein Vielfaches zu hoch (340–560 W) und wird ohne VegaPPT nur noch mit „≈“ angezeigt
