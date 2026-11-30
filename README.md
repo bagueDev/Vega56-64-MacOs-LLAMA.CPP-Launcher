@@ -104,7 +104,7 @@ Mit voller Leistung fällt die Vega bei LLM-Inferenz nach Sekunden bis Minuten *
 | Gemessen (Mac mini 2018, Razer Core X, Strix Vega 56) | ohne Limit | mit VegaPPT 135 W |
 |---|---|---|
 | Volllast bis zum Ausfall | 18–51 s | **kein Ausfall** (11,4 Min.) |
-| Echte Leistung | 220 W | Ø 133 W, max. 140 W |
+| Leistung | bis 220 W (VBIOS-Limit, geschätzt) | Ø 133 W, max. 140 W (gemessen) |
 | Prompt / Generierung (Nemotron-3.5-Bolt-E4B) | 49,6 / 29,0 Token/s | 46,0 / 26,8 Token/s (−7 %) |
 
 Der Launcher zeigt an, ob das Limit aktiv ist, und warnt, wenn nicht:
