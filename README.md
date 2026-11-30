@@ -107,6 +107,10 @@ Mit voller Leistung fällt die Vega bei LLM-Inferenz nach Sekunden bis Minuten *
 | Echte Leistung | 220 W | Ø 133 W, max. 140 W |
 | Prompt / Generierung (Gemma 4 E4B Q5) | 49,6 / 29,0 Token/s | 46,0 / 26,8 Token/s (−7 %) |
 
+Der Launcher zeigt an, ob das Limit aktiv ist, und warnt, wenn nicht:
+
+<img src="assets/screenshots/egpu-power-limit.png" width="587" alt="eGPU-Bereich im Launcher: Power-Limit 135 W aktiv (VegaPPT), AMD-GPU erkannt → Vulkan0">
+
 `egpu-alive` ist seit Version 2.0 entfernt: Es hält die Karte nur wach, begrenzt aber keine Leistung und hat die Abstürze im Test nicht verhindert.
 
 ➜ **[Anleitung: VegaPPT installieren](vegappt/README.md)**
@@ -129,6 +133,8 @@ Mit voller Leistung fällt die Vega bei LLM-Inferenz nach Sekunden bis Minuten *
 | **Sensoren:** GPU-Temp, Lüfter, VRAM, Last der eGPU (über `ioreg`); echte Watt mit VegaPPT | ✅ Mac-spezifisch |
 | **Sprachausgabe** mit macOS-Stimmen (offline), Antwort per **Stopp-Knopf** abbrechen | ✅ |
 | **MCP Proxy** (`--webui-mcp-proxy`): die llama.cpp-WebUI (🦙 Llama) mit einem MCP-Server verbinden, z. B. [V.I.N.C.E.N.T.](https://github.com/bagueDev/V.I.N.CENT) | ✅ |
+
+<img src="assets/screenshots/launcher-parameter.png" width="527" alt="Launcher-Parameter: Kontext, llama.cpp-Build, GPU-Layers, Threads, KV-Cache, Batch, Flash Attention, Template-Fixes, Speculative Decoding, CPU-MoE, Router-Modus, Draft-Modell">
 
 ```bash
 cp config.example.json config.json   # optional – ohne config.json gelten Standardpfade
@@ -220,24 +226,15 @@ python3 bagueDEV_Launcher.py
 Der Browser öffnet sich automatisch auf `http://localhost:9999`.
 
 ---
----
-<img width="985" height="525" alt="Bildschirmfoto 2026-05-04 um 00 30 34" src="https://github.com/user-attachments/assets/29b6c998-bffb-4134-ae33-ddd5a6244ece" />
 
----
 ## Modell-Verzeichnisse hinzufügen
 
-1. Im Launcher: Pfad eingeben (z.B. `/home/user/AI_Models`)
+1. Im Launcher: Pfad eingeben oder per 📁 auswählen (z. B. `/Volumes/DeineSSD/AI_Models`)
 2. Auf **"+ Hinzufügen"** klicken
 3. Modelle werden automatisch geladen
 
 ---
----
 
-<img width="684" height="788" alt="Bildschirmfoto 2026-07-11 um 23 02 52" src="https://github.com/user-attachments/assets/3fe08885-26b3-4fb9-a9d3-7a0bc4da02d9" />
-
-
-
----
 ## Chat Template auswählen
 
 Je nach Modell brauchst du unterschiedliche Chat-Templates:
@@ -414,36 +411,10 @@ Und das Beste: **Es ist alles lokal und privat.** Kein Code verlässt deine Masc
 
 Für die vollständige Einrichtung – Vulkan-Kompilierung, llama.cpp Build-Optionen und Konfigurationsreferenz – bitte unbedingt auch das Handbuch lesen:
 
-➜ **Vega56 LLM – Handbuch & Konfigurationsreferenz**
+➜ **[Vega56 LLM – Handbuch & Konfigurationsreferenz](Vega56%20LLM%20%E2%80%93%20Handbuch%20%26%20Konfigurationsreferenz.md)**
 
 > Enthält: Vulkan-Build auf macOS Intel, llama.cpp Flags, eGPU-Setup, empfohlene Startparameter und mehr.
 > Für das Power-Limit der Vega: **[vegappt/README.md](vegappt/README.md)**
----
-<img width="2538" height="1306" alt="Bildschirmfoto 2026-03-09 um 23 02 56" src="https://github.com/user-attachments/assets/dfb5039a-e287-46a1-94ab-5b72243e9f67" />
-
-
-
----
-
-```
-┌─────────────────────────────────────────────┐
-│  Vega56/64 Launcher                    ⟳   │
-├─────────────────────────────────────────────┤
-│  Entwickelt von bagueDev                   │
-├─────────────────────────────────────────────┤
-│  eGPU: ● Power-Limit 135 W aktiv (VegaPPT) │
-├─────────────────────────────────────────────┤
-│  Modell wählen:                             │
-│  ┌─────────────────────────────────────┐   │
-│  │Gemma-4-E4B-Q5_K_M      x.x GB   │   │
-│  └─────────────────────────────────────┘   │
-│                                             │
-│  Kontext: [32768]  GPU Layers: [20]        │
-│  Port: [8080]    Threads: [6]              │
-│                                             │
-│  [▶ Starten] [■ Stoppen] [Chat →] [🦙 Llama] │
-└─────────────────────────────────────────────┘
-```
 
 ---
 
