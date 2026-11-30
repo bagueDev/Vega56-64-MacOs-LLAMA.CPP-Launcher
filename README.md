@@ -297,10 +297,20 @@ Mit der Option **„MCP Proxy“** (`--webui-mcp-proxy`) verbindet sich die llam
 * Ideal für Tool-Use und Function Calling in Kombination mit Jinja-Templates
 * Erweitert den Chat um echte Werkzeuge – Dateizugriff, Websuche, eigene Scripts und mehr
 
-### 📊 Kontext-Anzeige korrigiert
-- Zeigt jetzt den tatsächlichen Kontext-Wert aus dem Modell
-- Aktualisiert sich während des Streamings (nicht erst am Ende)
-- Unterstützt große Kontexte (z.B. 32768)
+### 📊 Token-Monitor & Sensoren
+
+Neben dem Chat zeigt der Launcher live, was das Modell und die Hardware gerade tun:
+
+<table>
+<tr>
+<td valign="top"><img src="assets/screenshots/token-monitor.png" width="300" alt="Token-Monitor: Tokens/s, Gesamt, Prompt, Antwort, Antwortzeit und Kontext-Auslastung"></td>
+<td valign="top"><img src="assets/screenshots/sensoren.png" width="300" alt="Sensoren: GPU-Temperatur, VRAM, Lüfter, Power mit Limit, CPU-Last, GPU-Last, RAM"></td>
+</tr>
+</table>
+
+- **Token-Monitor:** Tokens/s, Prompt- und Antwort-Tokens, Antwortzeit und Kontext-Auslastung – aktualisiert sich schon während des Streamings
+- **Sensoren:** GPU-Temperatur, VRAM (belegt / gesamt), Lüfter, CPU- und GPU-Last, freier RAM und RAM des Modells
+- **Power:** echte Leistung / aktives Limit von der Karte (hier `3 / 135 W` im Leerlauf), wenn [VegaPPT](vegappt/README.md) installiert ist
 
 ---
 ### 🔗 API Integration

@@ -2166,7 +2166,8 @@ HTML_CHAT = r"""<!DOCTYPE html>
         } else {
           set('senJunc', g.vram_used != null ? g.vram_used + ' MiB' : '--');
         }
-        set('senFan', g.fan != null ? g.fan + ' RPM' : (g.fan_pct != null ? g.fan_pct + ' %' : '--'));
+        // Vega meldet "Fan Speed(RPM)" immer als 0, nur der Prozentwert stimmt
+        set('senFan', g.fan ? g.fan + ' RPM' : (g.fan_pct != null ? g.fan_pct + ' %' : '--'));
         if (g.power_src === 'smu') {
           const w = g.power != null ? g.power : '--';
           if (g.power_target > 0 && !g.power_limit)
