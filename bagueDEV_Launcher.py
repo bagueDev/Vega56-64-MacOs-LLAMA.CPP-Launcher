@@ -940,6 +940,33 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
                border:1px solid var(--border);border-radius:6px;padding:10px 12px;
                margin-top:10px;white-space:pre-wrap;word-break:break-all;line-height:1.6;}
   .cmd-preview span{color:var(--accent2);}
+
+  /* Einklappbare Karten und Gruppen */
+  details>summary{list-style:none;cursor:pointer;user-select:none;}
+  details>summary::-webkit-details-marker{display:none;}
+  .fold>summary{display:flex;align-items:center;gap:8px;}
+  .fold>summary::before,.grp>summary::before{content:'▸';display:inline-block;color:var(--muted);
+       font-size:.7rem;transition:transform .15s;}
+  .fold[open]>summary::before,.grp[open]>summary::before{transform:rotate(90deg);}
+  .fold>summary:hover,.grp>summary:hover{color:var(--text);}
+  .fold:not([open]){padding-top:14px;padding-bottom:14px;}
+  .fold:not([open])>summary{margin-bottom:0;}
+  .fold-sum{margin-left:auto;text-transform:none;letter-spacing:0;font-size:.68rem;color:var(--muted);
+            overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:65%;text-align:right;}
+  .fold-sum.ok{color:var(--green);} .fold-sum.warn{color:var(--accent);} .fold-sum.changed{color:var(--accent2);}
+  .grp{border-top:1px solid var(--border);margin-top:12px;padding-top:10px;}
+  .grp>summary{display:flex;align-items:center;gap:8px;font-size:.65rem;text-transform:uppercase;
+               letter-spacing:.1em;color:var(--muted);}
+  .grp>.options{margin-top:10px;}
+  .grp>.cmd-preview{margin-top:10px;}
+  .dep-hidden{display:none !important;}
+
+  /* Aktionsleiste: bleibt unten am Fenster stehen */
+  .action-bar{position:sticky;bottom:0;z-index:50;width:100%;max-width:640px;margin-bottom:16px;
+              background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px;
+              box-shadow:0 -10px 30px rgba(0,0,0,.55);}
+  .action-bar .status-bar{margin-top:0;padding:6px 10px;}
+  .action-bar .btn-row{margin-top:8px;}
   .no-models{text-align:center;padding:20px;color:var(--muted);font-size:0.8rem;}
   .dev-notes-bar{display:flex;align-items:center;justify-content:center;gap:8px;padding:16px 0 4px;font-size:0.7rem;color:var(--muted);}
   .dev-notes-bar a{display:inline-flex;align-items:center;gap:5px;color:var(--muted);text-decoration:none;transition:color .15s;}
@@ -973,8 +1000,8 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
 </div>
 
 <!-- eGPU -->
-<div class="card">
-  <div class="section-title">eGPU</div>
+<details class="card fold" id="foldEgpu">
+  <summary class="section-title">eGPU<span class="fold-sum" id="sumEgpu">Prüfe…</span></summary>
   <div class="egpu-panel">
     <div class="dot" id="egpuDot"></div>
     <div class="egpu-label" id="egpuLabel">Prüfe...</div>
@@ -982,18 +1009,18 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   <div class="egpu-gpu" id="egpuGpu">GPU wird gesucht...</div>
   <div class="egpu-warn" id="egpuWarn">⚠ Kein Power-Limit aktiv – die Vega kann unter LLM-Last vom Bus fallen
     (Absturz). Abhilfe: <a href="https://github.com/bagueDev/Vega-Power-Limit-macOS-Intel" target="_blank" style="color:inherit;">VegaPPT</a> installieren.</div>
-</div>
+</details>
 
 <!-- VERZEICHNISSE -->
-<div class="card">
-  <div class="section-title">Modell-Verzeichnisse</div>
+<details class="card fold" id="foldDirs">
+  <summary class="section-title">Modell-Verzeichnisse<span class="fold-sum" id="sumDirs"></span></summary>
   <div class="dir-list" id="dirList"></div>
   <div class="dir-add-row">
     <input class="dir-input" id="dirInput" placeholder="/Pfad/zu/gguf/Ordner" />
     <button class="btn-browse" onclick="openBrowse(document.getElementById('dirInput').value.trim())">&#128193; Durchsuchen</button>
     <button class="btn-add" onclick="addDir()">+ Hinzufügen</button>
   </div>
-</div>
+</details>
 
 <!-- ORDNER-BROWSER (Overlay) -->
 <div class="browse-overlay" id="browseOverlay" onclick="if(event.target===this)closeBrowse()">
@@ -1014,11 +1041,13 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
 </div>
 
 <!-- MODELL PICKER -->
-<div class="card">
-  <div class="section-title">Modell wählen</div>
+<details class="card fold" id="foldModel" open>
+  <summary class="section-title">Modell wählen<span class="fold-sum" id="sumModel"></span></summary>
   <div class="model-list" id="modelList">
     <div class="no-models">Lade Modelle...</div>
   </div>
+
+  <!-- Basis: immer sichtbar -->
   <div class="options">
     <div class="opt-group">
       <div class="opt-label">Kontext</div>
@@ -1037,175 +1066,219 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
       <input class="opt-input" id="port" value="8080" type="number">
     </div>
     <div class="opt-group">
-      <div class="opt-label" title="Textgenerierung – profitiert von Hyperthreading">Threads</div>
-      <input class="opt-input" id="threads" value="__THREADS__" type="number">
-    </div>
-    <div class="opt-group">
-      <div class="opt-label" title="Prompt-Verarbeitung – am schnellsten mit physischen Kernen">Threads Batch</div>
-      <input class="opt-input" id="threadsBatch" value="__THREADS_BATCH__" type="number">
-    </div>
-    <div class="opt-group">
-      <div class="opt-label">Cache K</div>
-      <select class="opt-input" id="cacheTypeK" style="cursor:pointer;">
-        <option value="q4_0">q4_0</option>
-        <option value="q5_0">q5_0</option>
-        <option value="q8_0">q8_0</option>
-        <option value="f16">f16</option>
-      </select>
-    </div>
-    <div class="opt-group">
-      <div class="opt-label">Cache V</div>
-      <select class="opt-input" id="cacheTypeV" style="cursor:pointer;">
-        <option value="q4_0" selected>q4_0</option>
-        <option value="q5_0">q5_0</option>
-        <option value="q8_0">q8_0</option>
-        <option value="f16">f16</option>
-      </select>
-    </div>
-    <div class="opt-group">
-      <div class="opt-label">Batch</div>
-      <input class="opt-input" id="batchSize" value="512" type="number" step="32">
-    </div>
-    <div class="opt-group">
-      <div class="opt-label" title="Standard 512: Prompt-Verarbeitung auf der Vega mit neuem llama.cpp-Build ~675 statt ~300 Token/s bei 64. Kleiner nur, wenn der VRAM knapp wird.">U-Batch</div>
-      <input class="opt-input" id="ubatchSize" value="512" type="number" step="8">
-    </div>
-    <div class="opt-group">
       <div class="opt-label">Max Tokens</div>
       <input class="opt-input" id="maxTokens" value="2048" type="number" step="512">
-    </div>
-    <div class="opt-group">
-      <div class="opt-label" title="Standard aus: Auf der Vega (MoltenVK) bremst Flash Attention – Generierung ~11 statt ~27 Token/s, Prompt-Verarbeitung halb so schnell. Bei aus setzt der Launcher einen quantisierten Cache V auf f16.">Flash Attn</div>
-      <select class="opt-input" id="flashAttn" style="cursor:pointer;">
-        <option value="off" selected>aus</option>
-        <option value="auto">auto</option>
-        <option value="on">an</option>
-      </select>
     </div>
     <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;">
       <input type="checkbox" id="mcpProxy" style="width:16px;height:16px;cursor:pointer;">
       <span style="font-size:0.7rem;color:var(--muted);">MCP Proxy</span>
     </div>
-    <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;">
-      <input type="checkbox" id="useJinja" checked style="width:16px;height:16px;cursor:pointer;">
-      <span style="font-size:0.7rem;color:var(--muted);">Jinja</span>
-    </div>
-    <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;grid-column:1/-1;flex-wrap:wrap;">
-      <input type="radio" name="chatTemplate" id="ctDefault" value="" checked style="width:16px;height:16px;cursor:pointer;">
-      <span style="font-size:0.7rem;color:var(--muted);">Default</span>
-      <input type="radio" name="chatTemplate" id="ctQwen" value="qwen" style="width:16px;height:16px;cursor:pointer;margin-left:4px;">
-      <span style="font-size:0.7rem;color:var(--muted);">Qwen CLI FIX</span>
-      <input type="radio" name="chatTemplate" id="ctGemma" value="gemma" style="width:16px;height:16px;cursor:pointer;margin-left:4px;">
-      <span style="font-size:0.7rem;color:var(--muted);">Gemma CLI FIX</span>
-      <input type="radio" name="chatTemplate" id="ctGptoss" value="gptoss" style="width:16px;height:16px;cursor:pointer;margin-left:4px;">
-      <span style="font-size:0.7rem;color:var(--muted);">GPT-OSS FIX</span>
-      <div class="gguf-hint" id="ctHint" style="flex-basis:100%;margin-top:0;"></div>
-    </div>
-    <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;flex-wrap:wrap;">
-      <div class="opt-label" style="margin:0;">Speculative Decoding</div>
-      <select class="opt-input" id="specType" style="width:130px;padding:4px 6px;">
-        <option value="none">Aus (kein Spec)</option>
-        <option value="draft-mtp">MTP (draft-mtp)</option>
-        <option value="draft-simple">Draft-Modell (draft-simple)</option>
-        <option value="ngram-simple">N-Gram (ngram-simple)</option>
-        <option value="ngram-mod">N-Gram-Mod (ngram-mod)</option>
-      </select>
-      <input class="opt-input" id="specDraftNMax" value="4" type="number" min="1" max="16" style="width:50px;padding:4px 6px;" title="Anzahl Draft-Tokens">
-    </div>
-    <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;flex-wrap:wrap;">
-      <input type="checkbox" id="cpuMoe" checked style="width:16px;height:16px;cursor:pointer;">
-      <span style="font-size:0.7rem;color:var(--muted);">CPU-MoE</span>
-      <input class="opt-input" id="nCpuMoe" value="15" type="number" min="0" max="128" style="width:50px;padding:4px 6px;">
-    </div>
-    <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;grid-column:1/-1;flex-wrap:wrap;">
-      <input type="checkbox" id="routerMode" style="width:16px;height:16px;cursor:pointer;">
-      <span style="font-size:0.7rem;color:var(--muted);">Router-Modus</span>
-      <input class="opt-input" id="modelsMax" value="1" type="number" min="0" max="10" style="width:50px;padding:4px 6px;" title="Max. gleichzeitig geladene Modelle (0=unbegrenzt)">
-      <span style="font-size:0.7rem;color:var(--muted);">Models Max</span>
-    </div>
-    <div class="opt-group" style="grid-column:1/-1;" id="routerPresetGroup">
-      <div class="opt-label">Models-Preset (INI, optional)</div>
-      <input class="opt-input" id="modelsPreset" placeholder="/pfad/zur/modelfile.ini – leer = auto-generiert">
-    </div>
-    <div class="opt-group" style="grid-column:1/-1;">
-      <div class="opt-label">Draft Model (optional)</div>
-      <select class="opt-input" id="modelDraftSelect" style="width:100%;padding:4px 6px;margin-bottom:4px;">
-        <option value="">— kein MTP-Head —</option>
-      </select>
-      <div style="display:flex;gap:6px;">
-        <input class="opt-input" id="modelDraft" placeholder="oder eigener Pfad..." style="flex:1;">
-        <button class="btn-browse" type="button" onclick="openDraftBrowse()">&#128193; Durchsuchen</button>
-        <button class="btn-browse" type="button" onclick="setDraft('')" title="Draft-Modell entfernen">&#10005;</button>
-      </div>
-      <div style="font-size:0.65rem;color:var(--muted);margin-top:4px;">MTP-Head (mtp-*.gguf) für draft-mtp · kleines LLM für draft · leer für ngram</div>
-    </div>
-    <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;flex-wrap:wrap;">
-      <span style="font-size:0.7rem;color:var(--muted);">Reasoning-Format</span>
-      <select id="reasoning" style="width:90px;padding:4px 6px;border-radius:6px;border:1px solid #333;background:#161618;color:#e4e4e7;font-size:.7rem;">
-        <option value="deepseek" selected>deepseek</option>
-        <option value="auto">auto</option>
-        <option value="deepseek-legacy">deepseek-legacy</option>
-        <option value="none">none</option>
-      </select>
-    </div>
-    <div class="opt-group" style="grid-column:1/-1;margin-top:8px;">
+    <div class="opt-group" style="grid-column:1/-1;margin-top:4px;">
       <div class="opt-label" title="Trockenlauf mit llama-fit-params aus dem gewählten Build: rechnet mit llama.cpp selbst, ohne das Modell zu laden">Speicher-Prognose</div>
       <div class="fit-box" id="fitBox"><span class="muted">Modell wählen …</span></div>
     </div>
-    <div class="opt-group" style="grid-column:1/-1;margin-top:8px;">
-      <div class="opt-label">Sampling</div>
-      <select id="samplingPreset" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid #333;background:#161618;color:#e4e4e7;font-size:.8rem;">
-        <option value="default" id="samplingDefaultOpt">Default (llama.cpp-Standard)</option>
-        <option value="chat">Chat/Agent</option>
-        <option value="creative">Creative</option>
-        <option value="code">Code/Precise</option>
-        <option value="custom">Custom</option>
-      </select>
-      <div class="gguf-hint" id="samplingHint"></div>
-    </div>
-    <div id="samplingCustom" style="display:none;grid-column:1/-1;">
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;">
-        <div class="opt-group">
-          <div class="opt-label">Temperature</div>
-          <input class="opt-input" id="samplingTemp" value="0.80" type="number" step="0.05" min="0" max="2">
-        </div>
-        <div class="opt-group">
-          <div class="opt-label">Repeat Penalty</div>
-          <input class="opt-input" id="samplingRepeat" value="1.00" type="number" step="0.05" min="0" max="2">
-        </div>
-        <div class="opt-group">
-          <div class="opt-label">Top-K</div>
-          <input class="opt-input" id="samplingTopK" value="40" type="number" step="1" min="0" max="200">
-        </div>
-        <div class="opt-group">
-          <div class="opt-label">Top-P</div>
-          <input class="opt-input" id="samplingTopP" value="0.95" type="number" step="0.05" min="0" max="1">
-        </div>
-      </div>
-      <div class="opt-group" style="margin-top:8px;">
-        <div class="opt-label">Extra Flags</div>
-        <input class="opt-input" id="samplingExtra" placeholder="--mirostat 0 --seed -1 --presence-penalty 0.1 …">
-      </div>
-    </div>
   </div>
-  <div class="cmd-preview" id="cmdPreview">← Modell wählen</div>
+
+  <!-- Leistung -->
+  <details class="grp" id="grpPerf">
+    <summary>Leistung<span class="fold-sum" id="sumPerf"></span></summary>
+    <div class="options">
+      <div class="opt-group">
+        <div class="opt-label" title="Textgenerierung – profitiert von Hyperthreading">Threads</div>
+        <input class="opt-input" id="threads" value="__THREADS__" type="number">
+      </div>
+      <div class="opt-group">
+        <div class="opt-label" title="Prompt-Verarbeitung – am schnellsten mit physischen Kernen">Threads Batch</div>
+        <input class="opt-input" id="threadsBatch" value="__THREADS_BATCH__" type="number">
+      </div>
+      <div class="opt-group">
+        <div class="opt-label" title="Standard aus: Auf der Vega (MoltenVK) bremst Flash Attention – Generierung ~11 statt ~27 Token/s, Prompt-Verarbeitung halb so schnell. Bei aus setzt der Launcher einen quantisierten Cache V auf f16.">Flash Attn</div>
+        <select class="opt-input" id="flashAttn" style="cursor:pointer;">
+          <option value="off" selected>aus</option>
+          <option value="auto">auto</option>
+          <option value="on">an</option>
+        </select>
+      </div>
+      <div class="opt-group">
+        <div class="opt-label">Batch</div>
+        <input class="opt-input" id="batchSize" value="512" type="number" step="32">
+      </div>
+      <div class="opt-group">
+        <div class="opt-label" title="Standard 512: Prompt-Verarbeitung auf der Vega mit neuem llama.cpp-Build ~675 statt ~300 Token/s bei 64. Kleiner nur, wenn der VRAM knapp wird.">U-Batch</div>
+        <input class="opt-input" id="ubatchSize" value="512" type="number" step="8">
+      </div>
+      <div class="opt-group">
+        <div class="opt-label">Cache K</div>
+        <select class="opt-input" id="cacheTypeK" style="cursor:pointer;">
+          <option value="q4_0">q4_0</option>
+          <option value="q5_0">q5_0</option>
+          <option value="q8_0">q8_0</option>
+          <option value="f16">f16</option>
+        </select>
+      </div>
+      <div class="opt-group">
+        <div class="opt-label">Cache V</div>
+        <select class="opt-input" id="cacheTypeV" style="cursor:pointer;">
+          <option value="q4_0" selected>q4_0</option>
+          <option value="q5_0">q5_0</option>
+          <option value="q8_0">q8_0</option>
+          <option value="f16">f16</option>
+        </select>
+      </div>
+      <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;flex-wrap:wrap;grid-column:span 2;">
+        <input type="checkbox" id="cpuMoe" checked style="width:16px;height:16px;cursor:pointer;">
+        <span style="font-size:0.7rem;color:var(--muted);">CPU-MoE</span>
+        <input class="opt-input" id="nCpuMoe" value="15" type="number" min="0" max="128" style="width:50px;padding:4px 6px;" title="Anzahl MoE-Schichten auf der CPU">
+      </div>
+    </div>
+  </details>
+
+  <!-- Template & Reasoning -->
+  <details class="grp" id="grpTpl">
+    <summary>Template &amp; Reasoning<span class="fold-sum" id="sumTpl"></span></summary>
+    <div class="options">
+      <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:6px;">
+        <input type="checkbox" id="useJinja" checked style="width:16px;height:16px;cursor:pointer;">
+        <span style="font-size:0.7rem;color:var(--muted);">Jinja</span>
+      </div>
+      <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:6px;flex-wrap:wrap;grid-column:span 2;">
+        <span style="font-size:0.7rem;color:var(--muted);">Reasoning-Format</span>
+        <select id="reasoning" style="width:90px;padding:4px 6px;border-radius:6px;border:1px solid #333;background:#161618;color:#e4e4e7;font-size:.7rem;">
+          <option value="deepseek" selected>deepseek</option>
+          <option value="auto">auto</option>
+          <option value="deepseek-legacy">deepseek-legacy</option>
+          <option value="none">none</option>
+        </select>
+      </div>
+      <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:6px;grid-column:1/-1;flex-wrap:wrap;">
+        <input type="radio" name="chatTemplate" id="ctDefault" value="" checked style="width:16px;height:16px;cursor:pointer;">
+        <span style="font-size:0.7rem;color:var(--muted);">Default</span>
+        <input type="radio" name="chatTemplate" id="ctQwen" value="qwen" style="width:16px;height:16px;cursor:pointer;margin-left:4px;">
+        <span style="font-size:0.7rem;color:var(--muted);">Qwen CLI FIX</span>
+        <input type="radio" name="chatTemplate" id="ctGemma" value="gemma" style="width:16px;height:16px;cursor:pointer;margin-left:4px;">
+        <span style="font-size:0.7rem;color:var(--muted);">Gemma CLI FIX</span>
+        <input type="radio" name="chatTemplate" id="ctGptoss" value="gptoss" style="width:16px;height:16px;cursor:pointer;margin-left:4px;">
+        <span style="font-size:0.7rem;color:var(--muted);">GPT-OSS FIX</span>
+        <div class="gguf-hint" id="ctHint" style="flex-basis:100%;margin-top:0;"></div>
+      </div>
+    </div>
+  </details>
+
+  <!-- Speculative Decoding -->
+  <details class="grp" id="grpSpec">
+    <summary>Speculative Decoding<span class="fold-sum" id="sumSpec"></span></summary>
+    <div class="options">
+      <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:6px;flex-wrap:wrap;grid-column:1/-1;">
+        <div class="opt-label" style="margin:0;">Typ</div>
+        <select class="opt-input" id="specType" style="width:200px;padding:4px 6px;">
+          <option value="none">Aus (kein Spec)</option>
+          <option value="draft-mtp">MTP (draft-mtp)</option>
+          <option value="draft-simple">Draft-Modell (draft-simple)</option>
+          <option value="ngram-simple">N-Gram (ngram-simple)</option>
+          <option value="ngram-mod">N-Gram-Mod (ngram-mod)</option>
+        </select>
+        <span class="dep-spec" style="font-size:0.7rem;color:var(--muted);">Draft-Tokens</span>
+        <input class="opt-input dep-spec" id="specDraftNMax" value="4" type="number" min="1" max="16" style="width:50px;padding:4px 6px;" title="Anzahl Draft-Tokens">
+      </div>
+      <div class="opt-group dep-draft" style="grid-column:1/-1;">
+        <div class="opt-label">Draft Model</div>
+        <select class="opt-input" id="modelDraftSelect" style="width:100%;padding:4px 6px;margin-bottom:4px;">
+          <option value="">— kein MTP-Head —</option>
+        </select>
+        <div style="display:flex;gap:6px;">
+          <input class="opt-input" id="modelDraft" placeholder="oder eigener Pfad..." style="flex:1;">
+          <button class="btn-browse" type="button" onclick="openDraftBrowse()">&#128193; Durchsuchen</button>
+          <button class="btn-browse" type="button" onclick="setDraft('')" title="Draft-Modell entfernen">&#10005;</button>
+        </div>
+        <div style="font-size:0.65rem;color:var(--muted);margin-top:4px;">MTP-Head (mtp-*.gguf) für draft-mtp · kleines LLM für draft-simple</div>
+      </div>
+    </div>
+  </details>
+
+  <!-- Router -->
+  <details class="grp" id="grpRouter">
+    <summary>Router<span class="fold-sum" id="sumRouter"></span></summary>
+    <div class="options">
+      <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:6px;grid-column:1/-1;flex-wrap:wrap;">
+        <input type="checkbox" id="routerMode" style="width:16px;height:16px;cursor:pointer;">
+        <span style="font-size:0.7rem;color:var(--muted);">Router-Modus</span>
+        <input class="opt-input dep-router" id="modelsMax" value="1" type="number" min="0" max="10" style="width:50px;padding:4px 6px;" title="Max. gleichzeitig geladene Modelle (0=unbegrenzt)">
+        <span class="dep-router" style="font-size:0.7rem;color:var(--muted);">Models Max</span>
+      </div>
+      <div class="opt-group dep-router" style="grid-column:1/-1;" id="routerPresetGroup">
+        <div class="opt-label">Models-Preset (INI, optional)</div>
+        <input class="opt-input" id="modelsPreset" placeholder="/pfad/zur/modelfile.ini – leer = auto-generiert">
+      </div>
+    </div>
+  </details>
+
+  <!-- Sampling -->
+  <details class="grp" id="grpSampling">
+    <summary>Sampling<span class="fold-sum" id="sumSampling"></span></summary>
+    <div class="options">
+      <div class="opt-group" style="grid-column:1/-1;">
+        <select id="samplingPreset" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid #333;background:#161618;color:#e4e4e7;font-size:.8rem;">
+          <option value="default" id="samplingDefaultOpt">Default (llama.cpp-Standard)</option>
+          <option value="chat">Chat/Agent</option>
+          <option value="creative">Creative</option>
+          <option value="code">Code/Precise</option>
+          <option value="custom">Custom</option>
+        </select>
+        <div class="gguf-hint" id="samplingHint"></div>
+      </div>
+      <div id="samplingCustom" style="display:none;grid-column:1/-1;">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="opt-group">
+            <div class="opt-label">Temperature</div>
+            <input class="opt-input" id="samplingTemp" value="0.80" type="number" step="0.05" min="0" max="2">
+          </div>
+          <div class="opt-group">
+            <div class="opt-label">Repeat Penalty</div>
+            <input class="opt-input" id="samplingRepeat" value="1.00" type="number" step="0.05" min="0" max="2">
+          </div>
+          <div class="opt-group">
+            <div class="opt-label">Top-K</div>
+            <input class="opt-input" id="samplingTopK" value="40" type="number" step="1" min="0" max="200">
+          </div>
+          <div class="opt-group">
+            <div class="opt-label">Top-P</div>
+            <input class="opt-input" id="samplingTopP" value="0.95" type="number" step="0.05" min="0" max="1">
+          </div>
+        </div>
+        <div class="opt-group" style="margin-top:8px;">
+          <div class="opt-label">Extra Flags</div>
+          <input class="opt-input" id="samplingExtra" placeholder="--mirostat 0 --seed -1 --presence-penalty 0.1 …">
+        </div>
+      </div>
+    </div>
+  </details>
+
+  <!-- Befehlsvorschau -->
+  <details class="grp" id="grpCmd">
+    <summary>Befehl<span class="fold-sum" id="sumCmd"></span></summary>
+    <div class="cmd-preview" id="cmdPreview">← Modell wählen</div>
+  </details>
+</details>
+
+<!-- LOG -->
+<details class="card fold" id="foldLog" open>
+  <summary class="section-title">Log<span class="fold-sum" id="sumLog"></span></summary>
+  <div class="log" id="log">Bereit.</div>
+</details>
+
+<!-- AKTIONSLEISTE (bleibt unten am Fenster stehen) -->
+<div class="action-bar">
+  <div class="status-bar">
+    <div class="dot" id="dot"></div>
+    <div class="status-txt" id="statusTxt">Server gestoppt</div>
+  </div>
   <div class="btn-row">
     <button class="btn-start" id="btnStart" onclick="startServer()" disabled>▶ Starten</button>
     <button class="btn-stop"  id="btnStop"  onclick="stopServer()"  disabled>■ Stoppen</button>
     <button class="btn-chat"  id="btnChat"  onclick="openChat()"    disabled>Chat →</button>
     <button class="btn-llama"  id="btnLlama" onclick="openLlama()"  disabled>🦙 Llama</button>
-    <button class="btn-reload" onclick="loadModels()">⟳</button>
+    <button class="btn-reload" onclick="loadModels()" title="Modelle neu laden">⟳</button>
   </div>
-</div>
-
-<!-- STATUS -->
-<div class="card">
-  <div class="section-title">Status</div>
-  <div class="status-bar">
-    <div class="dot" id="dot"></div>
-    <div class="status-txt" id="statusTxt">Server gestoppt</div>
-  </div>
-  <div class="log" id="log">Bereit.</div>
 </div>
 
 <div class="dev-notes-bar">
@@ -1244,6 +1317,10 @@ function renderDirs(dirs) {
     el.appendChild(rm);
     list.appendChild(el);
   });
+  document.getElementById('sumDirs').textContent =
+    dirs.length ? dirs.length + (dirs.length === 1 ? ' Ordner' : ' Ordner') : 'noch kein Ordner';
+  // Ohne Ordner gibt es nichts zu wählen: Karte aufklappen, solange der Nutzer nichts anderes gewählt hat
+  if (!dirs.length && localStorage.getItem('fold:foldDirs') === null) document.getElementById('foldDirs').open = true;
 }
 
 async function loadDirs() {
@@ -1581,6 +1658,7 @@ function getSamplingFlags() {
 }
 
 function updatePreview() {
+  updateFoldUI();
   const routerMode = document.getElementById('routerMode').checked;
   if (!routerMode && !selectedModel) return;
   const ctx = document.getElementById('ctxSize').value;
@@ -1822,6 +1900,7 @@ function addLog(line) {
   const log = document.getElementById('log');
   log.textContent += '\n' + line;
   log.scrollTop = log.scrollHeight;
+  document.getElementById('sumLog').textContent = line;
 }
 
 // ── eGPU ─────────────────────────────────────────────────────
@@ -1848,6 +1927,9 @@ async function pollEgpu() {
       : (d.amd_gpu ? 'AMD-GPU erkannt, aber nicht in llama-server --list-devices → CPU-Modus'
                    : 'Keine AMD-eGPU → CPU-Modus (' + 'Intel UHD 630 wird bewusst nicht genutzt)');
     document.getElementById('egpuWarn').style.display = (gpuAvailable && !limited) ? 'block' : 'none';
+    const sum = document.getElementById('sumEgpu');
+    sum.textContent = label.textContent;
+    sum.className = 'fold-sum' + (limited ? ' ok' : (gpuAvailable ? ' warn' : ''));
     if (was !== gpuAvailable) updatePreview();
   } catch {}
 }
@@ -1882,6 +1964,82 @@ function openLlama() {
   const port = document.getElementById('port').value;
   window.open('http://localhost:' + port, '_blank');
 }
+
+// ── Einklappen: Zustand merken, Zusammenfassungen, abhängige Felder ──
+document.querySelectorAll('details.fold, details.grp').forEach(d => {
+  const saved = localStorage.getItem('fold:' + d.id);
+  if (saved !== null) d.open = saved === '1';
+  d.addEventListener('toggle', () => localStorage.setItem('fold:' + d.id, d.open ? '1' : '0'));
+});
+
+function _isDefault(el) {
+  if (el.type === 'checkbox' || el.type === 'radio') return el.checked === el.defaultChecked;
+  if (el.tagName === 'SELECT') {
+    const o = [...el.options].find(o => o.defaultSelected) || el.options[0];
+    return !o || el.value === o.value;
+  }
+  return el.value === el.defaultValue;
+}
+function _setSum(id, parts, fallback) {
+  const el = document.getElementById(id);
+  el.textContent = parts.length ? parts.join(' · ') : fallback;
+  el.className = 'fold-sum' + (parts.length ? ' changed' : '');
+}
+function _dep(sel, hide) {
+  document.querySelectorAll(sel).forEach(e => e.classList.toggle('dep-hidden', hide));
+}
+
+function updateFoldUI() {
+  const $ = id => document.getElementById(id);
+  const spec = $('specType').value, router = $('routerMode').checked, moe = $('cpuMoe').checked;
+
+  // Felder nur zeigen, wenn sie gebraucht werden
+  _dep('.dep-spec', spec === 'none');
+  _dep('.dep-draft', !(spec === 'draft-mtp' || spec === 'draft-simple'));
+  _dep('#nCpuMoe', !moe);
+  _dep('.dep-router', !router);
+
+  // Modell
+  $('sumModel').textContent = router ? 'Router-Modus' : (selectedModel ? selectedModel.name : 'kein Modell gewählt');
+
+  // Leistung: nur Werte, die vom Standard abweichen
+  const perf = [];
+  [['threads', 'Threads'], ['threadsBatch', 'Threads Batch'], ['flashAttn', 'FA'], ['batchSize', 'Batch'],
+   ['ubatchSize', 'U-Batch'], ['cacheTypeK', 'Cache K'], ['cacheTypeV', 'Cache V']].forEach(([id, lbl]) => {
+    const el = $(id);
+    if (!_isDefault(el)) perf.push(lbl + ' ' + (el.tagName === 'SELECT' ? el.options[el.selectedIndex].text : el.value));
+  });
+  if (!moe) perf.push('CPU-MoE aus');
+  else if (!_isDefault($('nCpuMoe'))) perf.push('CPU-MoE ' + $('nCpuMoe').value);
+  _setSum('sumPerf', perf, 'Standard');
+
+  // Template & Reasoning
+  const tpl = [];
+  if (!$('useJinja').checked) tpl.push('Jinja aus');
+  const ct = document.querySelector('input[name="chatTemplate"]:checked');
+  if (ct && ct.value) tpl.push(ct.nextElementSibling.textContent);
+  if (!_isDefault($('reasoning'))) tpl.push('Reasoning ' + $('reasoning').value);
+  _setSum('sumTpl', tpl, 'Standard');
+
+  // Speculative Decoding
+  const sp = [];
+  if (spec !== 'none') {
+    sp.push(spec + ' · ' + $('specDraftNMax').value + ' Tokens');
+    const draft = $('modelDraft').value.trim();
+    if (draft && sp[0].startsWith('draft')) sp.push(draft.split('/').pop());
+  }
+  _setSum('sumSpec', sp, 'aus');
+
+  // Router
+  _setSum('sumRouter', router ? ['an · max ' + $('modelsMax').value] : [], 'aus');
+
+  // Sampling
+  const sel = $('samplingPreset');
+  _setSum('sumSampling', sel.value === 'default' ? [] : [sel.options[sel.selectedIndex].text], 'Default');
+}
+document.addEventListener('input', updateFoldUI);
+document.addEventListener('change', updateFoldUI);
+updateFoldUI();
 
 loadDirs();
 loadModels();
@@ -1937,7 +2095,7 @@ HTML_CHAT = r"""<!DOCTYPE html>
   body {
     background: var(--bg);color: var(--text);font-family: var(--mono);
     height: 100vh;display: grid;
-    grid-template-rows: auto 1fr auto;grid-template-columns: 1fr 280px;
+    grid-template-rows: auto 1fr auto;grid-template-columns: 1fr 308px;
     grid-template-areas: "header header" "chat sidebar" "input sidebar";
     overflow: hidden;
   }
@@ -2004,6 +2162,16 @@ HTML_CHAT = r"""<!DOCTYPE html>
   .empty-state .big { font-size: 2rem;margin-bottom: 8px; }
   .sysprompt { width: 100%;height: 80px;background: var(--bg);border: 1px solid var(--border);border-radius: 6px;color: var(--text);font-family: var(--mono);font-size: .72rem;padding: 8px 10px;resize: vertical;outline:none;transition: border-color .2s; }
   .sysprompt:focus { border-color: var(--accent); }
+  .side-fold>summary { list-style:none;cursor:pointer;user-select:none;display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px; }
+  .side-fold>summary::-webkit-details-marker { display:none; }
+  .side-fold>summary::before { content:'▸';font-size:.7rem;transition:transform .15s; }
+  .side-fold[open]>summary::before { transform:rotate(90deg); }
+  .side-fold>summary:hover { color:var(--text); }
+  .side-fold:not([open])>summary { margin-bottom:0; }
+  .side-sum { flex-basis:100%;padding-left:14px;font-family:var(--mono);text-transform:none;letter-spacing:0;
+              font-size:.68rem;color:var(--text);line-height:1.5;white-space:normal;word-break:break-word; }
+  .side-sum:empty, .side-fold[open] .side-sum { display:none; }
+  .side-fold:not([open]) #sumPrompt { display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden; }
   .sensor-grid { display: grid;grid-template-columns: 1fr 1fr;gap: 6px; }
   .sensor-card { background: var(--bg);border: 1px solid var(--border);border-radius: 6px;padding: 8px 10px; }
   .sensor-label { font-size: .55rem;color: var(--muted);text-transform: uppercase;letter-spacing: .08em;margin-bottom: 2px; }
@@ -2059,8 +2227,8 @@ HTML_CHAT = r"""<!DOCTYPE html>
 <a id="ttsDl" class="btn-clear" style="display:none;" download="tts.wav">WAV</a>
 
 <aside>
-  <div>
-    <div class="section-title">Token Monitor</div>
+  <details class="side-fold" id="chatFoldTokens" open>
+    <summary class="section-title">Token Monitor<span class="side-sum" id="sumTokens"></span></summary>
     <div class="stat-grid">
       <div class="stat-card"><div class="stat-label">Tokens/s</div><div class="stat-value green" id="statTps">&#8212;</div></div>
       <div class="stat-card"><div class="stat-label">Gesamt</div><div class="stat-value orange" id="statTotal">0</div></div>
@@ -2075,23 +2243,10 @@ HTML_CHAT = r"""<!DOCTYPE html>
         <div class="token-bar"><div class="token-bar-fill" id="ctxBar"></div></div>
       </div>
     </div>
-  </div>
+  </details>
 
-  <div>
-    <div class="section-title">System Prompt</div>
-    <textarea class="sysprompt" id="sysprompt" placeholder="Optional: Rolle / Anweisung..."></textarea>
-  </div>
-
-  <div>
-    <div class="section-title">Continue.dev</div>
-    <div class="api-block">
-      <div class="api-url" id="apiUrl">&#8212;</div>
-      <div class="api-snippet" id="apiSnippet">Verbinde zuerst...</div>
-    </div>
-  </div>
-
-  <div>
-    <div class="section-title">Sensoren</div>
+  <details class="side-fold" id="chatFoldSensors" open>
+    <summary class="section-title">Sensoren<span class="side-sum" id="sumSensors"></span></summary>
     <div class="sensor-grid" id="sensors">
       <div class="sensor-card"><div class="sensor-label">GPU Temp</div><div class="sensor-value" id="senGpu">--</div></div>
       <div class="sensor-card"><div class="sensor-label">VRAM</div><div class="sensor-value" id="senJunc">--</div></div>
@@ -2102,7 +2257,20 @@ HTML_CHAT = r"""<!DOCTYPE html>
       <div class="sensor-card"><div class="sensor-label" title="Noch verfügbarer Arbeitsspeicher">RAM frei</div><div class="sensor-value" id="senRam">--</div></div>
       <div class="sensor-card"><div class="sensor-label" title="Speicher von llama-server inkl. eingeblendeter Modelldatei">RAM Modell</div><div class="sensor-value" id="senRamLlama">--</div></div>
     </div>
-  </div>
+  </details>
+
+  <details class="side-fold" id="chatFoldPrompt">
+    <summary class="section-title">System Prompt<span class="side-sum" id="sumPrompt">leer</span></summary>
+    <textarea class="sysprompt" id="sysprompt" placeholder="Optional: Rolle / Anweisung..."></textarea>
+  </details>
+
+  <details class="side-fold" id="chatFoldContinue">
+    <summary class="section-title">Continue.dev<span class="side-sum" id="sumContinue"></span></summary>
+    <div class="api-block">
+      <div class="api-url" id="apiUrl">&#8212;</div>
+      <div class="api-snippet" id="apiSnippet">Verbinde zuerst...</div>
+    </div>
+  </details>
 
   <div>
     <div class="section-title">Dev Notes</div>
@@ -2143,6 +2311,41 @@ HTML_CHAT = r"""<!DOCTYPE html>
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!sendBtn.disabled && !currentAbort) sendMessage(); }
   });
 
+  // Seitenleiste: System Prompt und Continue.dev einklappbar, Zustand merken
+  document.querySelectorAll('details.side-fold').forEach(d => {
+    const saved = localStorage.getItem('fold:' + d.id);
+    if (saved !== null) d.open = saved === '1';
+    d.addEventListener('toggle', () => localStorage.setItem('fold:' + d.id, d.open ? '1' : '0'));
+  });
+  function updatePromptSum() {
+    const v = document.getElementById('sysprompt').value.trim();
+    const el = document.getElementById('sumPrompt');
+    el.textContent = v ? v.replace(/\s+/g, ' ') : 'leer';
+    el.style.color = v ? 'var(--accent2)' : '';
+  }
+  document.getElementById('sysprompt').addEventListener('input', updatePromptSum);
+  updatePromptSum();
+
+  // Eingeklappt: wichtigste Werte im Kopf von Token Monitor und Sensoren
+  function updateSideSums() {
+    const t = id => document.getElementById(id).textContent.trim();
+    const ok = v => v && v !== '--' && v !== '\u2014';
+    const tok = [];
+    if (ok(t('statTps'))) tok.push(t('statTps') + ' t/s');
+    tok.push(t('statTotal') + ' Tok');
+    const [used, lim] = t('ctxUsed').split('/').map(x => parseInt(x));
+    if (lim) tok.push('Ktx ' + Math.round(100 * (used || 0) / lim) + ' %');
+    document.getElementById('sumTokens').textContent = tok.join(' · ');
+    const sen = [];
+    if (ok(t('senGpu'))) sen.push(t('senGpu'));
+    if (ok(t('senPpt'))) sen.push(t('senPpt'));
+    if (ok(t('senFanCpu'))) sen.push('GPU ' + t('senFanCpu'));
+    if (ok(t('senRam'))) sen.push('RAM frei ' + t('senRam').split('/')[0].trim() + ' GB');
+    document.getElementById('sumSensors').textContent = sen.join(' · ');
+  }
+  setInterval(updateSideSums, 1000);
+  updateSideSums();
+
   async function connect() {
     try {
       const r = await fetch(SERVER_URL + '/v1/models', {signal: AbortSignal.timeout(4000)});
@@ -2153,6 +2356,7 @@ HTML_CHAT = r"""<!DOCTYPE html>
       document.getElementById('statusText').textContent = 'verbunden';
       document.getElementById('modelBadge').textContent = modelName;
       document.getElementById('apiUrl').textContent = SERVER_URL + '/v1';
+      document.getElementById('sumContinue').textContent = SERVER_URL + '/v1';
       document.getElementById('apiSnippet').textContent =
         '- name: bagueDev\n  provider: openai\n  model: ' + modelName + '\n  apiBase: ' + SERVER_URL + '/v1\n  apiKey: none';
       isConnected = true;
