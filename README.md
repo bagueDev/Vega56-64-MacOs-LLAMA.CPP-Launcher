@@ -14,6 +14,9 @@
 
 **Web-basierter Launcher für llama.cpp mit eGPU Support**
 
+> 🍏 **Apple Silicon (M1–M4)?** Dafür gibt es eine eigene Version mit Metal:
+> [AppleSilicon-MacOs-LLAMA.CPP-Launcher](https://github.com/bagueDev/AppleSilicon-MacOs-LLAMA.CPP-Launcher)
+
 </div>
 
 ---
