@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -148,6 +149,7 @@ def _cors_headers(handler):
         handler.send_header("Vary", "Origin")
 
 server_process = None
+_current_model = ""
 proc_lock = threading.Lock()
 # Server-Log: ein Reader-Thread leert stderr laufend (sonst blockiert llama-server,
 # sobald der Pipe-Puffer voll ist); /api/status liefert die neuen Zeilen aus.
@@ -181,6 +183,48 @@ def _stop_process(proc, timeout=5):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
+
+
+def foreign_llama_server(port):
+    """llama-server auf dem Port, der nicht von diesem Launcher gestartet wurde (z. B. verwaist, weil
+    der Launcher hart beendet wurde): {'pid': …, 'model': 'datei.gguf'} oder None."""
+    try:
+        pids = subprocess.run(["lsof", "-tnP", f"-iTCP:{port}", "-sTCP:LISTEN"],
+                              capture_output=True, text=True, timeout=3).stdout.split()
+    except Exception:
+        return None
+    for pid in pids:
+        try:
+            cmd = subprocess.run(["ps", "-o", "command=", "-p", pid],
+                                 capture_output=True, text=True, timeout=3).stdout.strip()
+        except Exception:
+            continue
+        args = cmd.split()
+        if not args or os.path.basename(args[0]) != "llama-server":
+            continue
+        model = ""
+        m = re.search(r"(?:^|\s)(?:-m|--model)\s+(.+?\.gguf)(?=\s+-|$)", cmd)
+        if m:
+            model = os.path.basename(m.group(1))
+        elif "--models-dir" in args:
+            model = "Router-Modus"
+        return {"pid": int(pid), "model": model}
+    return None
+
+
+def stop_foreign(pid, timeout=5):
+    """Fremden llama-server beenden (nur nach Prüfung durch foreign_llama_server)."""
+    try:
+        os.kill(pid, signal.SIGTERM)
+        for _ in range(timeout * 10):
+            time.sleep(0.1)
+            os.kill(pid, 0)
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        return False
+    return True
 
 
 # ── macOS: AMD-eGPU erkennen und auslesen ─────────────────────
@@ -545,10 +589,14 @@ def fit_check(p):
             vram = {"need_mb": need, "free_mb": free, "total_mb": total, "draft_mb": draft_mb,
                     "model_mb": sum(d["model"] for d in devs), "context_mb": sum(d["context"] for d in devs),
                     "compute_mb": sum(d["compute"] for d in devs)}
+        notes = []
+        if devs:
             if need > free:
                 status = "fail"
+                notes.append("Mehr als der VRAM der Vega")
             elif free - need < FIT_MARGIN_MB:
                 status = "warn"
+                notes.append("Weniger als 1 GB VRAM-Reserve")
         ram_info = ram_usage()
         ram = None
         if ram_info.get("ram_free") is not None:
@@ -557,10 +605,12 @@ def fit_check(p):
             ram = {"need_mb": need_ram, "free_mb": free_ram, "model_mb": bd["host"]["model"]}
             if need_ram > free_ram:
                 status = "fail"
+                notes.append("Mehr als der freie Arbeitsspeicher")
             elif need_ram > free_ram * FIT_RAM_WARN and status == "ok":
                 status = "warn"
+                notes.append("Wenig freier Arbeitsspeicher übrig")
         res = {"available": True, "status": status, "gpu": bool(devs), "vram": vram, "ram": ram,
-               "suggestion": None}
+               "notes": notes, "suggestion": None}
         if vram and status != "ok":
             # llama.cpp selbst verteilen lassen: ohne -ngl, Reserve inkl. Draft-Modell
             try:
@@ -690,6 +740,8 @@ def mac_voices():
                 continue
             name, loc = m.group(1).strip(), m.group(2)
             if loc[:2] not in ("de", "en") or name.split(" (")[0] in _MAC_NOVELTY:
+                continue
+            if any(v["name"] == name for v in voices):     # macOS listet manche Stimmen doppelt
                 continue
             voices.append({"id": "mac:" + name, "name": name, "lang": loc[:2].upper()})
     except Exception:
@@ -941,31 +993,36 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
                margin-top:10px;white-space:pre-wrap;word-break:break-all;line-height:1.6;}
   .cmd-preview span{color:var(--accent2);}
 
-  /* Einklappbare Karten und Gruppen */
-  details>summary{list-style:none;cursor:pointer;user-select:none;}
-  details>summary::-webkit-details-marker{display:none;}
-  .fold>summary{display:flex;align-items:center;gap:8px;}
-  .fold>summary::before,.grp>summary::before{content:'▸';display:inline-block;color:var(--muted);
-       font-size:.7rem;transition:transform .15s;}
-  .fold[open]>summary::before,.grp[open]>summary::before{transform:rotate(90deg);}
-  .fold>summary:hover,.grp>summary:hover{color:var(--text);}
-  .fold:not([open]){padding-top:14px;padding-bottom:14px;}
-  .fold:not([open])>summary{margin-bottom:0;}
-  .fold-sum{margin-left:auto;text-transform:none;letter-spacing:0;font-size:.68rem;color:var(--muted);
-            overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:65%;text-align:right;}
-  .fold-sum.ok{color:var(--green);} .fold-sum.warn{color:var(--accent);} .fold-sum.changed{color:var(--accent2);}
-  .grp{border-top:1px solid var(--border);margin-top:12px;padding-top:10px;}
-  .grp>summary{display:flex;align-items:center;gap:8px;font-size:.65rem;text-transform:uppercase;
-               letter-spacing:.1em;color:var(--muted);}
-  .grp>.options{margin-top:10px;}
-  .grp>.cmd-preview{margin-top:10px;}
+  /* Aufklappbare Abschnitte */
+  details.sec{padding:0;margin-bottom:10px;}
+  details.sec>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;
+                      padding:15px 22px;user-select:none;border-radius:10px;}
+  details.sec>summary::-webkit-details-marker{display:none;}
+  details.sec>summary::before{content:'▸';color:var(--muted);font-size:.75rem;transition:transform .15s;}
+  details.sec[open]>summary::before{transform:rotate(90deg);}
+  details.sec>summary:hover{background:rgba(255,255,255,.02);}
+  details.sec>summary:hover .section-title{color:var(--text);}
+  details.sec>summary .section-title{margin:0;flex-shrink:0;}
+  .sec-sum{flex:1;min-width:0;text-align:right;font-size:.7rem;color:var(--text);opacity:.7;
+           overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .sec-sum.ok{color:var(--green);opacity:1;} .sec-sum.warn{color:var(--accent);opacity:1;}
+  details.sec[open] .sec-sum{opacity:.4;}
+  .sec-body{padding:2px 22px 20px;}
+  .sec-body>.options{margin-top:0;}
   .dep-hidden{display:none !important;}
 
-  /* Aktionsleiste: bleibt unten am Fenster stehen */
-  .action-bar{position:sticky;bottom:0;z-index:50;width:100%;max-width:640px;margin-bottom:16px;
-              background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px;
-              box-shadow:0 -10px 30px rgba(0,0,0,.55);}
-  .action-bar .status-bar{margin-top:0;padding:6px 10px;}
+  /* Aktionsleiste unten */
+  .action-bar{position:sticky;bottom:12px;z-index:50;width:100%;max-width:640px;margin-top:6px;
+              background:var(--surface);border:1px solid var(--border);border-radius:10px;
+              padding:12px 16px;box-shadow:0 10px 30px rgba(0,0,0,.7);}
+  .action-top{display:flex;align-items:center;gap:10px;min-width:0;}
+  .action-top .status-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;}
+  .action-bar .btn-row{margin-top:10px;}
+  .fit-pill{font-size:.68rem;padding:3px 10px;border-radius:999px;border:1px solid var(--border);
+            background:var(--bg);color:var(--muted);cursor:pointer;white-space:nowrap;flex-shrink:0;}
+  .fit-pill.ok{color:var(--green);border-color:rgba(0,229,160,.35);}
+  .fit-pill.warn{color:#f2b33d;border-color:rgba(242,179,61,.4);}
+  .fit-pill.fail{color:#ff5c5c;border-color:rgba(255,92,92,.4);}
   .action-bar .btn-row{margin-top:8px;}
   .no-models{text-align:center;padding:20px;color:var(--muted);font-size:0.8rem;}
   .dev-notes-bar{display:flex;align-items:center;justify-content:center;gap:8px;padding:16px 0 4px;font-size:0.7rem;color:var(--muted);}
@@ -1000,8 +1057,9 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
 </div>
 
 <!-- eGPU -->
-<details class="card fold" id="foldEgpu">
-  <summary class="section-title">eGPU<span class="fold-sum" id="sumEgpu">Prüfe…</span></summary>
+<details class="card sec" id="foldEgpu">
+  <summary><span class="section-title">eGPU · AMD Vega</span><span class="sec-sum" id="sumEgpu">Prüfe …</span></summary>
+  <div class="sec-body">
   <div class="egpu-panel">
     <div class="dot" id="egpuDot"></div>
     <div class="egpu-label" id="egpuLabel">Prüfe...</div>
@@ -1009,16 +1067,19 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   <div class="egpu-gpu" id="egpuGpu">GPU wird gesucht...</div>
   <div class="egpu-warn" id="egpuWarn">⚠ Kein Power-Limit aktiv – die Vega kann unter LLM-Last vom Bus fallen
     (Absturz). Abhilfe: <a href="https://github.com/bagueDev/Vega-Power-Limit-macOS-Intel" target="_blank" style="color:inherit;">VegaPPT</a> installieren.</div>
+  </div>
 </details>
 
-<!-- VERZEICHNISSE -->
-<details class="card fold" id="foldDirs">
-  <summary class="section-title">Modell-Verzeichnisse<span class="fold-sum" id="sumDirs"></span></summary>
+<!-- MODELL-VERZEICHNISSE -->
+<details class="card sec" id="foldDirs">
+  <summary><span class="section-title">Modell-Verzeichnisse</span><span class="sec-sum" id="sumDirs"></span></summary>
+  <div class="sec-body">
   <div class="dir-list" id="dirList"></div>
   <div class="dir-add-row">
     <input class="dir-input" id="dirInput" placeholder="/Pfad/zu/gguf/Ordner" />
     <button class="btn-browse" onclick="openBrowse(document.getElementById('dirInput').value.trim())">&#128193; Durchsuchen</button>
     <button class="btn-add" onclick="addDir()">+ Hinzufügen</button>
+  </div>
   </div>
 </details>
 
@@ -1040,14 +1101,20 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   </div>
 </div>
 
-<!-- MODELL PICKER -->
-<details class="card fold" id="foldModel" open>
-  <summary class="section-title">Modell wählen<span class="fold-sum" id="sumModel"></span></summary>
+<!-- MODELL -->
+<details class="card sec" id="foldModel" open>
+  <summary><span class="section-title">Modell</span><span class="sec-sum" id="sumModel">kein Modell gewählt</span></summary>
+  <div class="sec-body">
   <div class="model-list" id="modelList">
     <div class="no-models">Lade Modelle...</div>
   </div>
+  </div>
+</details>
 
-  <!-- Basis: immer sichtbar -->
+<!-- BASIS: was man oft ändert -->
+<details class="card sec" id="foldBasis" open>
+  <summary><span class="section-title">Basis</span><span class="sec-sum" id="sumBasis"></span></summary>
+  <div class="sec-body">
   <div class="options">
     <div class="opt-group">
       <div class="opt-label">Kontext</div>
@@ -1062,215 +1129,217 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
       <input class="opt-input" id="ngl" value="99" type="number">
     </div>
     <div class="opt-group">
-      <div class="opt-label">Port</div>
-      <input class="opt-input" id="port" value="8080" type="number">
+      <div class="opt-label">Cache K</div>
+      <select class="opt-input" id="cacheTypeK" style="cursor:pointer;">
+        <option value="q4_0">q4_0</option>
+        <option value="q5_0">q5_0</option>
+        <option value="q8_0">q8_0</option>
+        <option value="f16">f16</option>
+      </select>
+    </div>
+    <div class="opt-group">
+      <div class="opt-label">Cache V</div>
+      <select class="opt-input" id="cacheTypeV" style="cursor:pointer;">
+        <option value="q4_0" selected>q4_0</option>
+        <option value="q5_0">q5_0</option>
+        <option value="q8_0">q8_0</option>
+        <option value="f16">f16</option>
+      </select>
+    </div>
+    <div class="opt-group">
+      <div class="opt-label" title="Standard aus: Auf der Vega (MoltenVK) bremst Flash Attention – Generierung ~11 statt ~27 Token/s, Prompt-Verarbeitung halb so schnell. Bei aus setzt der Launcher einen quantisierten Cache V auf f16.">Flash Attn</div>
+      <select class="opt-input" id="flashAttn" style="cursor:pointer;">
+        <option value="off" selected>aus</option>
+        <option value="auto">auto</option>
+        <option value="on">an</option>
+      </select>
     </div>
     <div class="opt-group">
       <div class="opt-label">Max Tokens</div>
       <input class="opt-input" id="maxTokens" value="2048" type="number" step="512">
     </div>
+    <div class="opt-group">
+      <div class="opt-label">Reasoning</div>
+      <select class="opt-input" id="reasoning" style="cursor:pointer;">
+        <option value="deepseek" selected>deepseek</option>
+        <option value="auto">auto</option>
+        <option value="deepseek-legacy">deepseek-legacy</option>
+        <option value="none">none</option>
+      </select>
+    </div>
+    <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;grid-column:1/-1;flex-wrap:wrap;">
+      <input type="radio" name="chatTemplate" id="ctDefault" value="" checked style="width:16px;height:16px;cursor:pointer;">
+      <span style="font-size:0.7rem;color:var(--muted);">Default</span>
+      <input type="radio" name="chatTemplate" id="ctQwen" value="qwen" style="width:16px;height:16px;cursor:pointer;margin-left:4px;">
+      <span style="font-size:0.7rem;color:var(--muted);">Qwen CLI FIX</span>
+      <input type="radio" name="chatTemplate" id="ctGemma" value="gemma" style="width:16px;height:16px;cursor:pointer;margin-left:4px;">
+      <span style="font-size:0.7rem;color:var(--muted);">Gemma CLI FIX</span>
+      <input type="radio" name="chatTemplate" id="ctGptoss" value="gptoss" style="width:16px;height:16px;cursor:pointer;margin-left:4px;">
+      <span style="font-size:0.7rem;color:var(--muted);">GPT-OSS FIX</span>
+      <div class="gguf-hint" id="ctHint" style="flex-basis:100%;margin-top:0;"></div>
+    </div>
+  </div>
+  </div>
+</details>
+
+<!-- ERWEITERT: einmal einstellen, selten ändern -->
+<details class="card sec" id="foldAdv">
+  <summary><span class="section-title">Erweitert</span><span class="sec-sum" id="sumAdv"></span></summary>
+  <div class="sec-body">
+  <div class="options">
+    <div class="opt-group">
+      <div class="opt-label">Port</div>
+      <input class="opt-input" id="port" value="8080" type="number">
+    </div>
+    <div class="opt-group">
+      <div class="opt-label" title="Textgenerierung – profitiert von Hyperthreading">Threads</div>
+      <input class="opt-input" id="threads" value="__THREADS__" type="number">
+    </div>
+    <div class="opt-group">
+      <div class="opt-label" title="Prompt-Verarbeitung – am schnellsten mit physischen Kernen">Threads Batch</div>
+      <input class="opt-input" id="threadsBatch" value="__THREADS_BATCH__" type="number">
+    </div>
+    <div class="opt-group">
+      <div class="opt-label">Batch</div>
+      <input class="opt-input" id="batchSize" value="512" type="number" step="32">
+    </div>
+    <div class="opt-group">
+      <div class="opt-label" title="Standard 512: Prompt-Verarbeitung auf der Vega mit neuem llama.cpp-Build ~675 statt ~300 Token/s bei 64. Kleiner nur, wenn der VRAM knapp wird.">U-Batch</div>
+      <input class="opt-input" id="ubatchSize" value="512" type="number" step="8">
+    </div>
     <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;">
       <input type="checkbox" id="mcpProxy" style="width:16px;height:16px;cursor:pointer;">
       <span style="font-size:0.7rem;color:var(--muted);">MCP Proxy</span>
     </div>
-    <div class="opt-group" style="grid-column:1/-1;margin-top:4px;">
-      <div class="opt-label" title="Trockenlauf mit llama-fit-params aus dem gewählten Build: rechnet mit llama.cpp selbst, ohne das Modell zu laden">Speicher-Prognose</div>
-      <div class="fit-box" id="fitBox"><span class="muted">Modell wählen …</span></div>
+    <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;">
+      <input type="checkbox" id="useJinja" checked style="width:16px;height:16px;cursor:pointer;">
+      <span style="font-size:0.7rem;color:var(--muted);">Jinja</span>
     </div>
   </div>
+  </div>
+</details>
 
-  <!-- Leistung -->
-  <details class="grp" id="grpPerf">
-    <summary>Leistung<span class="fold-sum" id="sumPerf"></span></summary>
-    <div class="options">
-      <div class="opt-group">
-        <div class="opt-label" title="Textgenerierung – profitiert von Hyperthreading">Threads</div>
-        <input class="opt-input" id="threads" value="__THREADS__" type="number">
-      </div>
-      <div class="opt-group">
-        <div class="opt-label" title="Prompt-Verarbeitung – am schnellsten mit physischen Kernen">Threads Batch</div>
-        <input class="opt-input" id="threadsBatch" value="__THREADS_BATCH__" type="number">
-      </div>
-      <div class="opt-group">
-        <div class="opt-label" title="Standard aus: Auf der Vega (MoltenVK) bremst Flash Attention – Generierung ~11 statt ~27 Token/s, Prompt-Verarbeitung halb so schnell. Bei aus setzt der Launcher einen quantisierten Cache V auf f16.">Flash Attn</div>
-        <select class="opt-input" id="flashAttn" style="cursor:pointer;">
-          <option value="off" selected>aus</option>
-          <option value="auto">auto</option>
-          <option value="on">an</option>
-        </select>
-      </div>
-      <div class="opt-group">
-        <div class="opt-label">Batch</div>
-        <input class="opt-input" id="batchSize" value="512" type="number" step="32">
-      </div>
-      <div class="opt-group">
-        <div class="opt-label" title="Standard 512: Prompt-Verarbeitung auf der Vega mit neuem llama.cpp-Build ~675 statt ~300 Token/s bei 64. Kleiner nur, wenn der VRAM knapp wird.">U-Batch</div>
-        <input class="opt-input" id="ubatchSize" value="512" type="number" step="8">
-      </div>
-      <div class="opt-group">
-        <div class="opt-label">Cache K</div>
-        <select class="opt-input" id="cacheTypeK" style="cursor:pointer;">
-          <option value="q4_0">q4_0</option>
-          <option value="q5_0">q5_0</option>
-          <option value="q8_0">q8_0</option>
-          <option value="f16">f16</option>
-        </select>
-      </div>
-      <div class="opt-group">
-        <div class="opt-label">Cache V</div>
-        <select class="opt-input" id="cacheTypeV" style="cursor:pointer;">
-          <option value="q4_0" selected>q4_0</option>
-          <option value="q5_0">q5_0</option>
-          <option value="q8_0">q8_0</option>
-          <option value="f16">f16</option>
-        </select>
-      </div>
-      <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;flex-wrap:wrap;grid-column:span 2;">
-        <input type="checkbox" id="cpuMoe" checked style="width:16px;height:16px;cursor:pointer;">
-        <span style="font-size:0.7rem;color:var(--muted);">CPU-MoE</span>
-        <input class="opt-input" id="nCpuMoe" value="15" type="number" min="0" max="128" style="width:50px;padding:4px 6px;" title="Anzahl MoE-Schichten auf der CPU">
-      </div>
+<!-- SPECULATIVE · MOE · ROUTER -->
+<details class="card sec" id="foldSpec">
+  <summary><span class="section-title">Speculative · MoE · Router</span><span class="sec-sum" id="sumSpec"></span></summary>
+  <div class="sec-body">
+  <div class="options">
+    <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:6px;flex-wrap:wrap;grid-column:1/-1;">
+      <div class="opt-label" style="margin:0;">Speculative Decoding</div>
+      <select class="opt-input" id="specType" style="width:210px;padding:4px 6px;">
+        <option value="none">Aus (kein Spec)</option>
+        <option value="draft-mtp">MTP (draft-mtp)</option>
+        <option value="draft-simple">Draft-Modell (draft-simple)</option>
+        <option value="ngram-simple">N-Gram (ngram-simple)</option>
+        <option value="ngram-mod">N-Gram-Mod (ngram-mod)</option>
+      </select>
+      <input class="opt-input dep-spec" id="specDraftNMax" value="4" type="number" min="1" max="16" style="width:50px;padding:4px 6px;" title="Anzahl Draft-Tokens">
+      <span class="dep-spec" style="font-size:0.7rem;color:var(--muted);">Draft-Tokens</span>
     </div>
-  </details>
-
-  <!-- Template & Reasoning -->
-  <details class="grp" id="grpTpl">
-    <summary>Template &amp; Reasoning<span class="fold-sum" id="sumTpl"></span></summary>
-    <div class="options">
-      <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:6px;">
-        <input type="checkbox" id="useJinja" checked style="width:16px;height:16px;cursor:pointer;">
-        <span style="font-size:0.7rem;color:var(--muted);">Jinja</span>
+    <div class="opt-group dep-draft" style="grid-column:1/-1;">
+      <div class="opt-label">Draft Model</div>
+      <select class="opt-input" id="modelDraftSelect" style="width:100%;padding:4px 6px;margin-bottom:4px;">
+        <option value="">— kein MTP-Head —</option>
+      </select>
+      <div style="display:flex;gap:6px;">
+        <input class="opt-input" id="modelDraft" placeholder="oder eigener Pfad..." style="flex:1;">
+        <button class="btn-browse" type="button" onclick="openDraftBrowse()">&#128193; Durchsuchen</button>
+        <button class="btn-browse" type="button" onclick="setDraft('')" title="Draft-Modell entfernen">&#10005;</button>
       </div>
-      <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:6px;flex-wrap:wrap;grid-column:span 2;">
-        <span style="font-size:0.7rem;color:var(--muted);">Reasoning-Format</span>
-        <select id="reasoning" style="width:90px;padding:4px 6px;border-radius:6px;border:1px solid #333;background:#161618;color:#e4e4e7;font-size:.7rem;">
-          <option value="deepseek" selected>deepseek</option>
-          <option value="auto">auto</option>
-          <option value="deepseek-legacy">deepseek-legacy</option>
-          <option value="none">none</option>
-        </select>
-      </div>
-      <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:6px;grid-column:1/-1;flex-wrap:wrap;">
-        <input type="radio" name="chatTemplate" id="ctDefault" value="" checked style="width:16px;height:16px;cursor:pointer;">
-        <span style="font-size:0.7rem;color:var(--muted);">Default</span>
-        <input type="radio" name="chatTemplate" id="ctQwen" value="qwen" style="width:16px;height:16px;cursor:pointer;margin-left:4px;">
-        <span style="font-size:0.7rem;color:var(--muted);">Qwen CLI FIX</span>
-        <input type="radio" name="chatTemplate" id="ctGemma" value="gemma" style="width:16px;height:16px;cursor:pointer;margin-left:4px;">
-        <span style="font-size:0.7rem;color:var(--muted);">Gemma CLI FIX</span>
-        <input type="radio" name="chatTemplate" id="ctGptoss" value="gptoss" style="width:16px;height:16px;cursor:pointer;margin-left:4px;">
-        <span style="font-size:0.7rem;color:var(--muted);">GPT-OSS FIX</span>
-        <div class="gguf-hint" id="ctHint" style="flex-basis:100%;margin-top:0;"></div>
-      </div>
+      <div style="font-size:0.65rem;color:var(--muted);margin-top:4px;">MTP-Head (mtp-*.gguf) für draft-mtp · kleines LLM für draft-simple</div>
     </div>
-  </details>
+    <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;flex-wrap:wrap;grid-column:1/-1;">
+      <input type="checkbox" id="cpuMoe" checked style="width:16px;height:16px;cursor:pointer;">
+      <span style="font-size:0.7rem;color:var(--muted);" title="Experten-Gewichte von N Layern im RAM rechnen – nötig, wenn ein MoE-Modell nicht in die 8 GB VRAM passt">CPU-MoE</span>
+      <input class="opt-input" id="nCpuMoe" value="15" type="number" min="0" max="128" style="width:50px;padding:4px 6px;" title="Anzahl MoE-Schichten auf der CPU">
+    </div>
+    <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;grid-column:1/-1;flex-wrap:wrap;">
+      <input type="checkbox" id="routerMode" style="width:16px;height:16px;cursor:pointer;">
+      <span style="font-size:0.7rem;color:var(--muted);">Router-Modus</span>
+      <input class="opt-input dep-router" id="modelsMax" value="1" type="number" min="0" max="10" style="width:50px;padding:4px 6px;" title="Max. gleichzeitig geladene Modelle (0=unbegrenzt)">
+      <span class="dep-router" style="font-size:0.7rem;color:var(--muted);">Models Max</span>
+    </div>
+    <div class="opt-group dep-router" style="grid-column:1/-1;" id="routerPresetGroup">
+      <div class="opt-label">Models-Preset (INI, optional)</div>
+      <input class="opt-input" id="modelsPreset" placeholder="/pfad/zur/modelfile.ini – leer = auto-generiert">
+    </div>
+  </div>
+  </div>
+</details>
 
-  <!-- Speculative Decoding -->
-  <details class="grp" id="grpSpec">
-    <summary>Speculative Decoding<span class="fold-sum" id="sumSpec"></span></summary>
-    <div class="options">
-      <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:6px;flex-wrap:wrap;grid-column:1/-1;">
-        <div class="opt-label" style="margin:0;">Typ</div>
-        <select class="opt-input" id="specType" style="width:200px;padding:4px 6px;">
-          <option value="none">Aus (kein Spec)</option>
-          <option value="draft-mtp">MTP (draft-mtp)</option>
-          <option value="draft-simple">Draft-Modell (draft-simple)</option>
-          <option value="ngram-simple">N-Gram (ngram-simple)</option>
-          <option value="ngram-mod">N-Gram-Mod (ngram-mod)</option>
-        </select>
-        <span class="dep-spec" style="font-size:0.7rem;color:var(--muted);">Draft-Tokens</span>
-        <input class="opt-input dep-spec" id="specDraftNMax" value="4" type="number" min="1" max="16" style="width:50px;padding:4px 6px;" title="Anzahl Draft-Tokens">
-      </div>
-      <div class="opt-group dep-draft" style="grid-column:1/-1;">
-        <div class="opt-label">Draft Model</div>
-        <select class="opt-input" id="modelDraftSelect" style="width:100%;padding:4px 6px;margin-bottom:4px;">
-          <option value="">— kein MTP-Head —</option>
-        </select>
-        <div style="display:flex;gap:6px;">
-          <input class="opt-input" id="modelDraft" placeholder="oder eigener Pfad..." style="flex:1;">
-          <button class="btn-browse" type="button" onclick="openDraftBrowse()">&#128193; Durchsuchen</button>
-          <button class="btn-browse" type="button" onclick="setDraft('')" title="Draft-Modell entfernen">&#10005;</button>
+<!-- SAMPLING -->
+<details class="card sec" id="foldSampling">
+  <summary><span class="section-title">Sampling</span><span class="sec-sum" id="sumSampling"></span></summary>
+  <div class="sec-body">
+  <div class="options">
+    <div class="opt-group" style="grid-column:1/-1;">
+      <select class="opt-input" id="samplingPreset" style="cursor:pointer;">
+        <option value="default" id="samplingDefaultOpt">Default (llama.cpp-Standard)</option>
+        <option value="chat">Chat/Agent</option>
+        <option value="creative">Creative</option>
+        <option value="code">Code/Precise</option>
+        <option value="custom">Custom</option>
+      </select>
+      <div class="gguf-hint" id="samplingHint"></div>
+    </div>
+    <div id="samplingCustom" style="display:none;grid-column:1/-1;">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <div class="opt-group">
+          <div class="opt-label">Temperature</div>
+          <input class="opt-input" id="samplingTemp" value="0.80" type="number" step="0.05" min="0" max="2">
         </div>
-        <div style="font-size:0.65rem;color:var(--muted);margin-top:4px;">MTP-Head (mtp-*.gguf) für draft-mtp · kleines LLM für draft-simple</div>
-      </div>
-    </div>
-  </details>
-
-  <!-- Router -->
-  <details class="grp" id="grpRouter">
-    <summary>Router<span class="fold-sum" id="sumRouter"></span></summary>
-    <div class="options">
-      <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:6px;grid-column:1/-1;flex-wrap:wrap;">
-        <input type="checkbox" id="routerMode" style="width:16px;height:16px;cursor:pointer;">
-        <span style="font-size:0.7rem;color:var(--muted);">Router-Modus</span>
-        <input class="opt-input dep-router" id="modelsMax" value="1" type="number" min="0" max="10" style="width:50px;padding:4px 6px;" title="Max. gleichzeitig geladene Modelle (0=unbegrenzt)">
-        <span class="dep-router" style="font-size:0.7rem;color:var(--muted);">Models Max</span>
-      </div>
-      <div class="opt-group dep-router" style="grid-column:1/-1;" id="routerPresetGroup">
-        <div class="opt-label">Models-Preset (INI, optional)</div>
-        <input class="opt-input" id="modelsPreset" placeholder="/pfad/zur/modelfile.ini – leer = auto-generiert">
-      </div>
-    </div>
-  </details>
-
-  <!-- Sampling -->
-  <details class="grp" id="grpSampling">
-    <summary>Sampling<span class="fold-sum" id="sumSampling"></span></summary>
-    <div class="options">
-      <div class="opt-group" style="grid-column:1/-1;">
-        <select id="samplingPreset" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid #333;background:#161618;color:#e4e4e7;font-size:.8rem;">
-          <option value="default" id="samplingDefaultOpt">Default (llama.cpp-Standard)</option>
-          <option value="chat">Chat/Agent</option>
-          <option value="creative">Creative</option>
-          <option value="code">Code/Precise</option>
-          <option value="custom">Custom</option>
-        </select>
-        <div class="gguf-hint" id="samplingHint"></div>
-      </div>
-      <div id="samplingCustom" style="display:none;grid-column:1/-1;">
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-          <div class="opt-group">
-            <div class="opt-label">Temperature</div>
-            <input class="opt-input" id="samplingTemp" value="0.80" type="number" step="0.05" min="0" max="2">
-          </div>
-          <div class="opt-group">
-            <div class="opt-label">Repeat Penalty</div>
-            <input class="opt-input" id="samplingRepeat" value="1.00" type="number" step="0.05" min="0" max="2">
-          </div>
-          <div class="opt-group">
-            <div class="opt-label">Top-K</div>
-            <input class="opt-input" id="samplingTopK" value="40" type="number" step="1" min="0" max="200">
-          </div>
-          <div class="opt-group">
-            <div class="opt-label">Top-P</div>
-            <input class="opt-input" id="samplingTopP" value="0.95" type="number" step="0.05" min="0" max="1">
-          </div>
+        <div class="opt-group">
+          <div class="opt-label">Repeat Penalty</div>
+          <input class="opt-input" id="samplingRepeat" value="1.00" type="number" step="0.05" min="0" max="2">
         </div>
-        <div class="opt-group" style="margin-top:8px;">
-          <div class="opt-label">Extra Flags</div>
-          <input class="opt-input" id="samplingExtra" placeholder="--mirostat 0 --seed -1 --presence-penalty 0.1 …">
+        <div class="opt-group">
+          <div class="opt-label">Top-K</div>
+          <input class="opt-input" id="samplingTopK" value="40" type="number" step="1" min="0" max="200">
+        </div>
+        <div class="opt-group">
+          <div class="opt-label">Top-P</div>
+          <input class="opt-input" id="samplingTopP" value="0.95" type="number" step="0.05" min="0" max="1">
         </div>
       </div>
+      <div class="opt-group" style="margin-top:8px;">
+        <div class="opt-label">Extra Flags</div>
+        <input class="opt-input" id="samplingExtra" placeholder="--mirostat 0 --seed -1 --presence-penalty 0.1 …">
+      </div>
     </div>
-  </details>
+  </div>
+  </div>
+</details>
 
-  <!-- Befehlsvorschau -->
-  <details class="grp" id="grpCmd">
-    <summary>Befehl<span class="fold-sum" id="sumCmd"></span></summary>
-    <div class="cmd-preview" id="cmdPreview">← Modell wählen</div>
-  </details>
+<!-- SPEICHER-PROGNOSE -->
+<details class="card sec" id="foldFit" open>
+  <summary><span class="section-title" title="Trockenlauf mit llama-fit-params aus dem gewählten Build: rechnet mit llama.cpp selbst, ohne das Modell zu laden">Speicher-Prognose</span><span class="sec-sum" id="sumFit">–</span></summary>
+  <div class="sec-body">
+  <div class="fit-box" id="fitBox"><span class="muted">Modell wählen …</span></div>
+  </div>
+</details>
+
+<!-- BEFEHL -->
+<details class="card sec" id="foldCmd">
+  <summary><span class="section-title">Befehl</span><span class="sec-sum">llama-server-Aufruf ansehen</span></summary>
+  <div class="sec-body">
+  <div class="cmd-preview" id="cmdPreview" style="margin-top:0;">← Modell wählen</div>
+  </div>
 </details>
 
 <!-- LOG -->
-<details class="card fold" id="foldLog" open>
-  <summary class="section-title">Log<span class="fold-sum" id="sumLog"></span></summary>
-  <div class="log" id="log">Bereit.</div>
+<details class="card sec" id="foldLog">
+  <summary><span class="section-title">Log</span><span class="sec-sum" id="sumLog">Bereit.</span></summary>
+  <div class="sec-body">
+  <div class="log" id="log" style="margin-top:0;max-height:260px;">Bereit.</div>
+  </div>
 </details>
 
-<!-- AKTIONSLEISTE (bleibt unten am Fenster stehen) -->
+<!-- AKTIONSLEISTE (bleibt unten sichtbar) -->
 <div class="action-bar">
-  <div class="status-bar">
+  <div class="action-top">
     <div class="dot" id="dot"></div>
     <div class="status-txt" id="statusTxt">Server gestoppt</div>
+    <span class="fit-pill" id="fitPill" onclick="showFit()" title="Speicher-Prognose anzeigen">Prognose –</span>
   </div>
   <div class="btn-row">
     <button class="btn-start" id="btnStart" onclick="startServer()" disabled>▶ Starten</button>
@@ -1297,8 +1366,15 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
 let selectedModel = null;
 let models_dirs = [];
 let pollInterval = null;
+let modelCount = 0;
 
 // ── Verzeichnis-Manager ──────────────────────────────────────
+let dirCount = 0;
+function updateDirSum() {
+  document.getElementById('sumDirs').textContent = dirCount
+    ? dirCount + ' Ordner' + (modelCount ? ' · ' + modelCount + (modelCount === 1 ? ' Modell' : ' Modelle') : '')
+    : 'noch kein Ordner';
+}
 function renderDirs(dirs) {
   const list = document.getElementById('dirList');
   list.innerHTML = '';
@@ -1317,10 +1393,10 @@ function renderDirs(dirs) {
     el.appendChild(rm);
     list.appendChild(el);
   });
-  document.getElementById('sumDirs').textContent =
-    dirs.length ? dirs.length + (dirs.length === 1 ? ' Ordner' : ' Ordner') : 'noch kein Ordner';
+  dirCount = dirs.length;
+  updateDirSum();
   // Ohne Ordner gibt es nichts zu wählen: Karte aufklappen, solange der Nutzer nichts anderes gewählt hat
-  if (!dirs.length && localStorage.getItem('fold:foldDirs') === null) document.getElementById('foldDirs').open = true;
+  if (!dirs.length && localStorage.getItem('sec:foldDirs') === null) document.getElementById('foldDirs').open = true;
 }
 
 async function loadDirs() {
@@ -1476,6 +1552,9 @@ async function loadModels() {
   try {
     const r = await fetch('/api/models');
     const models = await r.json();
+    modelCount = models.length;
+    updateDirSum();
+    updateFoldUI();
     if (!models.length) {
       list.innerHTML = '<div class="no-models">Keine .gguf Dateien gefunden</div>';
       return;
@@ -1560,11 +1639,13 @@ function fitGb(mb) { return (mb / 1024).toFixed(1).replace('.', ',') + ' GB'; }
 async function runFitCheck() {
   const box = document.getElementById('fitBox');
   if (document.getElementById('routerMode').checked) {
-    box.innerHTML = '<span class="muted">Router-Modus: keine Prognose (mehrere Modelle)</span>'; return;
+    box.innerHTML = '<span class="muted">Router-Modus: keine Prognose (mehrere Modelle)</span>';
+    setFitPill('', 'Prognose –'); return;
   }
-  if (!selectedModel) { box.innerHTML = '<span class="muted">Modell wählen …</span>'; return; }
+  if (!selectedModel) { box.innerHTML = '<span class="muted">Modell wählen …</span>'; setFitPill('', 'Prognose –'); return; }
   const seq = ++fitSeq;
   box.innerHTML = '<span class="muted">Berechne …</span>';
+  setFitPill('', 'Prognose …');
   const v = id => document.getElementById(id).value;
   const body = {
     model: selectedModel.path, build: v('buildSel'), ctx_size: parseInt(v('ctxSize')),
@@ -1578,15 +1659,33 @@ async function runFitCheck() {
                                              body: JSON.stringify(body)});
     const d = await r.json();
     if (seq === fitSeq) renderFit(d);
-  } catch { if (seq === fitSeq) box.innerHTML = '<span class="muted">Prognose nicht möglich</span>'; }
+  } catch { if (seq === fitSeq) { box.innerHTML = '<span class="muted">Prognose nicht möglich</span>'; setFitPill('', 'Prognose ?'); } }
+}
+function setFitPill(status, text) {
+  const p = document.getElementById('fitPill');
+  p.className = 'fit-pill' + (status ? ' ' + status : '');
+  p.textContent = text;
+  const sf = document.getElementById('sumFit');
+  sf.textContent = text; sf.title = text;
+}
+function showFit() {
+  document.getElementById('foldFit').open = true;
+  document.getElementById('foldFit').scrollIntoView({behavior: 'smooth', block: 'center'});
 }
 function renderFit(d) {
   const box = document.getElementById('fitBox');
   fitSuggestion = null;
+  if (!d.available || d.status === 'unknown') setFitPill('', 'Prognose ?');
+  else {
+    const m = d.vram || d.ram;
+    setFitPill(d.status, {ok: '✓ Passt', warn: '⚠ Knapp', fail: '✕ Passt nicht'}[d.status] +
+               (m ? ' · ' + fitGb(m.need_mb) + ' / ' + fitGb(d.vram ? d.vram.total_mb : m.free_mb) : ''));
+  }
   if (!d.available) { box.innerHTML = '<span class="muted">' + fitEsc(d.reason || 'nicht verfügbar') + '</span>'; return; }
   if (d.status === 'unknown') { box.innerHTML = '<span class="muted">' + fitEsc(d.error || 'unbekannt') + '</span>'; return; }
-  const label = {ok: '✓ Passt', warn: '⚠ Knapp – weniger als 1 GB Reserve', fail: '✕ Passt nicht'}[d.status];
-  let h = '<div class="fit-status ' + d.status + '">' + label + '</div>';
+  const label = {ok: '✓ Passt', warn: '⚠ Knapp', fail: '✕ Passt nicht'}[d.status];
+  let h = '<div class="fit-status ' + d.status + '">' + label +
+          (d.notes && d.notes.length ? ' – ' + fitEsc(d.notes.join(' · ')) : '') + '</div>';
   const vr = d.vram;
   if (vr) {
     const pct = Math.min(100, Math.round(vr.need_mb / vr.total_mb * 100));
@@ -1857,7 +1956,9 @@ async function startServer() {
 }
 
 async function stopServer() {
-  await fetch('/api/stop', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+  const r = await fetch('/api/stop', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+  const d = await r.json().catch(() => ({ok: true}));
+  if (!d.ok) { setStatus('error', 'Fehler: ' + d.error); return; }
   clearInterval(pollInterval);
   setStatus('stopped', 'Server gestoppt');
   addLog('Server gestoppt.');
@@ -1888,7 +1989,14 @@ function pollStatus() {
   }, 1500);
 }
 
+let lastServerState = '';
 function setStatus(state, text) {
+  // Server gestartet/gestoppt -> Speicher hat sich geändert, Prognose neu rechnen
+  // (beim Start etwas warten, bis das Modell geladen ist)
+  if (state !== lastServerState && (state === 'running' || state === 'stopped') && lastServerState)
+    scheduleFitCheck(state === 'running' ? 8000 : 1500);
+  lastServerState = state;
+  if (state === 'error') document.getElementById('foldLog').open = true;
   const dot = document.getElementById('dot');
   const txt = document.getElementById('statusTxt');
   dot.className = 'dot' + (state === 'running' ? ' running' : state === 'error' ? ' error' : '');
@@ -1900,7 +2008,8 @@ function addLog(line) {
   const log = document.getElementById('log');
   log.textContent += '\n' + line;
   log.scrollTop = log.scrollHeight;
-  document.getElementById('sumLog').textContent = line;
+  const last = String(line).trim().split('\n').pop();
+  if (last) document.getElementById('sumLog').textContent = last;
 }
 
 // ── eGPU ─────────────────────────────────────────────────────
@@ -1929,7 +2038,8 @@ async function pollEgpu() {
     document.getElementById('egpuWarn').style.display = (gpuAvailable && !limited) ? 'block' : 'none';
     const sum = document.getElementById('sumEgpu');
     sum.textContent = label.textContent;
-    sum.className = 'fold-sum' + (limited ? ' ok' : (gpuAvailable ? ' warn' : ''));
+    sum.className = 'sec-sum' + (limited ? ' ok' : (gpuAvailable ? ' warn' : ''));
+    sum.title = sum.textContent;
     if (was !== gpuAvailable) updatePreview();
   } catch {}
 }
@@ -1953,7 +2063,7 @@ async function loadBuilds() {
     sel.addEventListener('change', () => localStorage.setItem('llamaBuild', sel.value));
   } catch {}
 }
-loadBuilds();
+loadBuilds().then(updateFoldUI);
 
 function openChat() {
   const port = document.getElementById('port').value;
@@ -1965,77 +2075,50 @@ function openLlama() {
   window.open('http://localhost:' + port, '_blank');
 }
 
-// ── Einklappen: Zustand merken, Zusammenfassungen, abhängige Felder ──
-document.querySelectorAll('details.fold, details.grp').forEach(d => {
-  const saved = localStorage.getItem('fold:' + d.id);
+// ── Aufklappbare Abschnitte: Zustand merken, Zusammenfassung im Kopf, abhängige Felder ──
+document.querySelectorAll('details.sec').forEach(d => {
+  const saved = localStorage.getItem('sec:' + d.id);
   if (saved !== null) d.open = saved === '1';
-  d.addEventListener('toggle', () => localStorage.setItem('fold:' + d.id, d.open ? '1' : '0'));
+  d.addEventListener('toggle', () => localStorage.setItem('sec:' + d.id, d.open ? '1' : '0'));
 });
-
-function _isDefault(el) {
-  if (el.type === 'checkbox' || el.type === 'radio') return el.checked === el.defaultChecked;
-  if (el.tagName === 'SELECT') {
-    const o = [...el.options].find(o => o.defaultSelected) || el.options[0];
-    return !o || el.value === o.value;
-  }
-  return el.value === el.defaultValue;
-}
-function _setSum(id, parts, fallback) {
-  const el = document.getElementById(id);
-  el.textContent = parts.length ? parts.join(' · ') : fallback;
-  el.className = 'fold-sum' + (parts.length ? ' changed' : '');
-}
+function setSum(id, text) { const el = document.getElementById(id); if (el) { el.textContent = text; el.title = text; } }
 function _dep(sel, hide) {
   document.querySelectorAll(sel).forEach(e => e.classList.toggle('dep-hidden', hide));
 }
 
 function updateFoldUI() {
   const $ = id => document.getElementById(id);
-  const spec = $('specType').value, router = $('routerMode').checked, moe = $('cpuMoe').checked;
+  const v = id => $(id).value, c = id => $(id).checked;
+  const opt = id => { const o = $(id).selectedOptions[0]; return o ? o.textContent : ''; };
+  const spec = v('specType'), router = c('routerMode');
 
   // Felder nur zeigen, wenn sie gebraucht werden
   _dep('.dep-spec', spec === 'none');
   _dep('.dep-draft', !(spec === 'draft-mtp' || spec === 'draft-simple'));
-  _dep('#nCpuMoe', !moe);
+  _dep('#nCpuMoe', !c('cpuMoe'));
   _dep('.dep-router', !router);
 
-  // Modell
-  $('sumModel').textContent = router ? 'Router-Modus' : (selectedModel ? selectedModel.name : 'kein Modell gewählt');
+  setSum('sumModel', router ? 'Router-Modus (alle Modelle)'
+    : selectedModel ? selectedModel.name + ' · ' + selectedModel.size
+    : (modelCount ? modelCount + (modelCount === 1 ? ' Modell' : ' Modelle') + ' – keins gewählt' : 'kein Modell gewählt'));
 
-  // Leistung: nur Werte, die vom Standard abweichen
-  const perf = [];
-  [['threads', 'Threads'], ['threadsBatch', 'Threads Batch'], ['flashAttn', 'FA'], ['batchSize', 'Batch'],
-   ['ubatchSize', 'U-Batch'], ['cacheTypeK', 'Cache K'], ['cacheTypeV', 'Cache V']].forEach(([id, lbl]) => {
-    const el = $(id);
-    if (!_isDefault(el)) perf.push(lbl + ' ' + (el.tagName === 'SELECT' ? el.options[el.selectedIndex].text : el.value));
-  });
-  if (!moe) perf.push('CPU-MoE aus');
-  else if (!_isDefault($('nCpuMoe'))) perf.push('CPU-MoE ' + $('nCpuMoe').value);
-  _setSum('sumPerf', perf, 'Standard');
-
-  // Template & Reasoning
-  const tpl = [];
-  if (!$('useJinja').checked) tpl.push('Jinja aus');
+  const ctx = parseInt(v('ctxSize')) || 0;
+  const ctxTxt = ctx >= 1024 ? Math.round(ctx / 1024) + 'k' : String(ctx);
   const ct = document.querySelector('input[name="chatTemplate"]:checked');
-  if (ct && ct.value) tpl.push(ct.nextElementSibling.textContent);
-  if (!_isDefault($('reasoning'))) tpl.push('Reasoning ' + $('reasoning').value);
-  _setSum('sumTpl', tpl, 'Standard');
+  setSum('sumBasis', ctxTxt + ' Kontext · Cache ' + v('cacheTypeK') + '/' + v('cacheTypeV') +
+    ' · FA ' + opt('flashAttn') + (ct && ct.value ? ' · ' + ct.nextElementSibling.textContent : '') +
+    (opt('buildSel') ? ' · ' + opt('buildSel') : ''));
 
-  // Speculative Decoding
+  setSum('sumAdv', v('threads') + '/' + v('threadsBatch') + ' Threads · Batch ' + v('batchSize') + '/' +
+    v('ubatchSize') + ' · Port ' + v('port') + (c('mcpProxy') ? ' · MCP' : '') + (c('useJinja') ? '' : ' · Jinja aus'));
+
   const sp = [];
-  if (spec !== 'none') {
-    sp.push(spec + ' · ' + $('specDraftNMax').value + ' Tokens');
-    const draft = $('modelDraft').value.trim();
-    if (draft && sp[0].startsWith('draft')) sp.push(draft.split('/').pop());
-  }
-  _setSum('sumSpec', sp, 'aus');
+  if (spec !== 'none') sp.push(spec + ' (' + v('specDraftNMax') + ')');
+  if (c('cpuMoe')) sp.push('CPU-MoE ' + v('nCpuMoe'));
+  if (router) sp.push('Router · max ' + v('modelsMax'));
+  setSum('sumSpec', sp.length ? sp.join(' · ') : 'aus');
 
-  // Router
-  _setSum('sumRouter', router ? ['an · max ' + $('modelsMax').value] : [], 'aus');
-
-  // Sampling
-  const sel = $('samplingPreset');
-  _setSum('sumSampling', sel.value === 'default' ? [] : [sel.options[sel.selectedIndex].text], 'Default');
+  setSum('sumSampling', opt('samplingPreset'));
 }
 document.addEventListener('input', updateFoldUI);
 document.addEventListener('change', updateFoldUI);
@@ -2043,6 +2126,15 @@ updateFoldUI();
 
 loadDirs();
 loadModels();
+fetch('/api/status').then(r => r.json()).then(d => {
+  if (!d.running) return;
+  setStatus('running', 'Laeuft · Port ' + d.port + ' · ' + d.model);
+  document.getElementById('btnStop').disabled = false;
+  document.getElementById('btnChat').disabled = false;
+  document.getElementById('btnLlama').disabled = false;
+  if (d.log_line) addLog(d.log_line);
+  pollStatus();
+}).catch(() => {});
 
 function showAbout() { document.getElementById('aboutOverlay').classList.add('show'); }
 function hideAbout() { document.getElementById('aboutOverlay').classList.remove('show'); }
@@ -2095,7 +2187,7 @@ HTML_CHAT = r"""<!DOCTYPE html>
   body {
     background: var(--bg);color: var(--text);font-family: var(--mono);
     height: 100vh;display: grid;
-    grid-template-rows: auto 1fr auto;grid-template-columns: 1fr 308px;
+    grid-template-rows: auto 1fr auto;grid-template-columns: 1fr 339px;
     grid-template-areas: "header header" "chat sidebar" "input sidebar";
     overflow: hidden;
   }
@@ -2162,16 +2254,18 @@ HTML_CHAT = r"""<!DOCTYPE html>
   .empty-state .big { font-size: 2rem;margin-bottom: 8px; }
   .sysprompt { width: 100%;height: 80px;background: var(--bg);border: 1px solid var(--border);border-radius: 6px;color: var(--text);font-family: var(--mono);font-size: .72rem;padding: 8px 10px;resize: vertical;outline:none;transition: border-color .2s; }
   .sysprompt:focus { border-color: var(--accent); }
-  .side-fold>summary { list-style:none;cursor:pointer;user-select:none;display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px; }
-  .side-fold>summary::-webkit-details-marker { display:none; }
-  .side-fold>summary::before { content:'▸';font-size:.7rem;transition:transform .15s; }
-  .side-fold[open]>summary::before { transform:rotate(90deg); }
-  .side-fold>summary:hover { color:var(--text); }
-  .side-fold:not([open])>summary { margin-bottom:0; }
-  .side-sum { flex-basis:100%;padding-left:14px;font-family:var(--mono);text-transform:none;letter-spacing:0;
-              font-size:.68rem;color:var(--text);line-height:1.5;white-space:normal;word-break:break-word; }
-  .side-sum:empty, .side-fold[open] .side-sum { display:none; }
-  .side-fold:not([open]) #sumPrompt { display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden; }
+  /* Aufklappbare Abschnitte in der Seitenleiste */
+  aside { gap: 6px !important; }
+  .side-sec { border: 1px solid var(--border);border-radius: 8px;background: var(--bg); }
+  .side-sec > summary { list-style: none;cursor: pointer;display: flex;align-items: center;gap: 8px;padding: 10px 12px;user-select: none; }
+  .side-sec > summary::-webkit-details-marker { display: none; }
+  .side-sec > summary::before { content: '▸';color: var(--muted);font-size: .7rem;transition: transform .15s; }
+  .side-sec[open] > summary::before { transform: rotate(90deg); }
+  .side-sec > summary .section-title { margin: 0;flex-shrink: 0; }
+  .side-sec > summary:hover .section-title { color: var(--text); }
+  .side-sum { flex: 1;min-width: 0;text-align: right;font-size: .65rem;color: var(--text);opacity: .7;overflow: hidden;text-overflow: ellipsis;white-space: nowrap; }
+  .side-sec[open] .side-sum { opacity: .35; }
+  .side-sec > :not(summary) { margin: 0 12px 12px; }
   .sensor-grid { display: grid;grid-template-columns: 1fr 1fr;gap: 6px; }
   .sensor-card { background: var(--bg);border: 1px solid var(--border);border-radius: 6px;padding: 8px 10px; }
   .sensor-label { font-size: .55rem;color: var(--muted);text-transform: uppercase;letter-spacing: .08em;margin-bottom: 2px; }
@@ -2227,8 +2321,8 @@ HTML_CHAT = r"""<!DOCTYPE html>
 <a id="ttsDl" class="btn-clear" style="display:none;" download="tts.wav">WAV</a>
 
 <aside>
-  <details class="side-fold" id="chatFoldTokens" open>
-    <summary class="section-title">Token Monitor<span class="side-sum" id="sumTokens"></span></summary>
+  <details class="side-sec" data-key="tokens" open>
+    <summary><span class="section-title">Token Monitor</span><span class="side-sum" id="sumTokens"></span></summary>
     <div class="stat-grid">
       <div class="stat-card"><div class="stat-label">Tokens/s</div><div class="stat-value green" id="statTps">&#8212;</div></div>
       <div class="stat-card"><div class="stat-label">Gesamt</div><div class="stat-value orange" id="statTotal">0</div></div>
@@ -2245,8 +2339,8 @@ HTML_CHAT = r"""<!DOCTYPE html>
     </div>
   </details>
 
-  <details class="side-fold" id="chatFoldSensors" open>
-    <summary class="section-title">Sensoren<span class="side-sum" id="sumSensors"></span></summary>
+  <details class="side-sec" data-key="sensors" open>
+    <summary><span class="section-title">Sensoren</span><span class="side-sum" id="sumSensors"></span></summary>
     <div class="sensor-grid" id="sensors">
       <div class="sensor-card"><div class="sensor-label">GPU Temp</div><div class="sensor-value" id="senGpu">--</div></div>
       <div class="sensor-card"><div class="sensor-label">VRAM</div><div class="sensor-value" id="senJunc">--</div></div>
@@ -2259,21 +2353,21 @@ HTML_CHAT = r"""<!DOCTYPE html>
     </div>
   </details>
 
-  <details class="side-fold" id="chatFoldPrompt">
-    <summary class="section-title">System Prompt<span class="side-sum" id="sumPrompt">leer</span></summary>
+  <details class="side-sec" data-key="sysprompt">
+    <summary><span class="section-title">System Prompt</span><span class="side-sum" id="sumSys"></span></summary>
     <textarea class="sysprompt" id="sysprompt" placeholder="Optional: Rolle / Anweisung..."></textarea>
   </details>
 
-  <details class="side-fold" id="chatFoldContinue">
-    <summary class="section-title">Continue.dev<span class="side-sum" id="sumContinue"></span></summary>
+  <details class="side-sec" data-key="continue">
+    <summary><span class="section-title">Continue.dev</span><span class="side-sum" id="sumApi"></span></summary>
     <div class="api-block">
       <div class="api-url" id="apiUrl">&#8212;</div>
       <div class="api-snippet" id="apiSnippet">Verbinde zuerst...</div>
     </div>
   </details>
 
-  <div>
-    <div class="section-title">Dev Notes</div>
+  <details class="side-sec" data-key="devnotes">
+    <summary><span class="section-title">Dev Notes</span><span class="side-sum" id="sumDev"></span></summary>
     <div class="dev-links">
       <a class="dev-link" href="https://github.com/bagueDev" target="_blank" rel="noopener">
         <svg class="dev-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/></svg>
@@ -2284,7 +2378,7 @@ HTML_CHAT = r"""<!DOCTYPE html>
         <span>youtube.com/@bagueDev</span>
       </a>
     </div>
-  </div>
+  </details>
 </aside>
 
 <script>
@@ -2311,40 +2405,36 @@ HTML_CHAT = r"""<!DOCTYPE html>
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!sendBtn.disabled && !currentAbort) sendMessage(); }
   });
 
-  // Seitenleiste: System Prompt und Continue.dev einklappbar, Zustand merken
-  document.querySelectorAll('details.side-fold').forEach(d => {
-    const saved = localStorage.getItem('fold:' + d.id);
+  // ── Seitenleiste: Auf/Zu merken, Zusammenfassung im Kopf ──
+  document.querySelectorAll('details.side-sec[data-key]').forEach(d => {
+    const saved = localStorage.getItem('side:' + d.dataset.key);
     if (saved !== null) d.open = saved === '1';
-    d.addEventListener('toggle', () => localStorage.setItem('fold:' + d.id, d.open ? '1' : '0'));
+    d.addEventListener('toggle', () => localStorage.setItem('side:' + d.dataset.key, d.open ? '1' : '0'));
   });
-  function updatePromptSum() {
-    const v = document.getElementById('sysprompt').value.trim();
-    const el = document.getElementById('sumPrompt');
-    el.textContent = v ? v.replace(/\s+/g, ' ') : 'leer';
-    el.style.color = v ? 'var(--accent2)' : '';
-  }
-  document.getElementById('sysprompt').addEventListener('input', updatePromptSum);
-  updatePromptSum();
-
-  // Eingeklappt: wichtigste Werte im Kopf von Token Monitor und Sensoren
-  function updateSideSums() {
-    const t = id => document.getElementById(id).textContent.trim();
+  function sideSummaries() {
+    const t = id => ((document.getElementById(id) || {}).textContent || '').trim();
     const ok = v => v && v !== '--' && v !== '\u2014';
+    const set = (id, txt) => { const el = document.getElementById(id); if (el && el.textContent !== txt) { el.textContent = txt; el.title = txt; } };
     const tok = [];
     if (ok(t('statTps'))) tok.push(t('statTps') + ' t/s');
-    tok.push(t('statTotal') + ' Tok');
     const [used, lim] = t('ctxUsed').split('/').map(x => parseInt(x));
     if (lim) tok.push('Ktx ' + Math.round(100 * (used || 0) / lim) + ' %');
-    document.getElementById('sumTokens').textContent = tok.join(' · ');
+    tok.push(t('statTotal') + ' Tok');
+    set('sumTokens', tok.join(' · '));
     const sen = [];
     if (ok(t('senGpu'))) sen.push(t('senGpu'));
     if (ok(t('senPpt'))) sen.push(t('senPpt'));
     if (ok(t('senFanCpu'))) sen.push('GPU ' + t('senFanCpu'));
-    if (ok(t('senRam'))) sen.push('RAM frei ' + t('senRam').split('/')[0].trim() + ' GB');
-    document.getElementById('sumSensors').textContent = sen.join(' · ');
+    set('sumSensors', sen.join(' · ') || '--');
+    const sp = (document.getElementById('sysprompt') || {}).value || '';
+    set('sumSys', sp.trim() ? sp.trim().replace(/\s+/g, ' ') : 'leer');
+    const api = t('apiUrl');
+    set('sumApi', ok(api) ? api.replace(/^https?:\/\//, '') : 'nicht verbunden');
+    set('sumDev', 'GitHub · YouTube');
   }
-  setInterval(updateSideSums, 1000);
-  updateSideSums();
+  setInterval(sideSummaries, 1000);
+  document.addEventListener('input', sideSummaries);
+  sideSummaries();
 
   async function connect() {
     try {
@@ -2356,7 +2446,6 @@ HTML_CHAT = r"""<!DOCTYPE html>
       document.getElementById('statusText').textContent = 'verbunden';
       document.getElementById('modelBadge').textContent = modelName;
       document.getElementById('apiUrl').textContent = SERVER_URL + '/v1';
-      document.getElementById('sumContinue').textContent = SERVER_URL + '/v1';
       document.getElementById('apiSnippet').textContent =
         '- name: bagueDev\n  provider: openai\n  model: ' + modelName + '\n  apiBase: ' + SERVER_URL + '/v1\n  apiKey: none';
       isConnected = true;
@@ -2999,10 +3088,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             while log_pending and len(lines) < 50:
                 lines.append(log_pending.popleft())
             log_line = "\n".join(lines)
+            model = ("Router-Modus" if running and globals().get("_router_mode", False)
+                     else (_current_model if running else ""))
+            foreign = None if running else foreign_llama_server(SERVER_PORT)
+            if foreign:
+                running, model = True, (foreign["model"] or "llama-server") + " (extern)"
             self.send_json({
                 "running": running,
                 "port": SERVER_PORT,
-                "model": "Router-Modus" if running and globals().get("_router_mode", False) else (Path(models_dirs[0]).name if running and models_dirs else ""),
+                "model": model,
+                "external": bool(foreign),
                 "log_line": log_line,
             })
 
@@ -3037,7 +3132,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
 
     def do_POST(self):
-        global server_process, SERVER_PORT, models_dirs
+        global server_process, SERVER_PORT, models_dirs, _current_model
 
         if self.path.startswith("/api/"):
             if not _is_origin_allowed(self):
@@ -3061,6 +3156,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with proc_lock:
                 _stop_process(server_process)
             SERVER_PORT = body.get("port", 8080)
+            # llama-server, den ein früherer (hart beendeter) Launcher hinterlassen hat, belegt sonst den Port
+            foreign = foreign_llama_server(SERVER_PORT)
+            if foreign:
+                stop_foreign(foreign["pid"])
             cache_type_k = body.get("cache_type_k", "q4_0")
             cache_type_v = body.get("cache_type_v", "q4_0")
             # Gemma (auch Finetunes wie Nemotron-E4B) liefert mit quantisiertem KV-Cache
@@ -3239,8 +3338,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             log_pending.clear()
             log_buffer.clear()
             _note("llama.cpp: " + build["name"] + (" (" + build["version"] + ")" if build["version"] else ""))
-            if (arch or "").startswith("inkling") and build["root"] == os.path.expanduser("~/llama.cpp"):
-                _note("⚠ Inkling braucht einen neuen Build (≥ b12849) – unter 'llama.cpp Build' den neuen wählen.")
+            _bv = re.match(r"b(\d+)", build["version"] or "")
+            if (arch or "").startswith("inkling") and _bv and int(_bv.group(1)) < 12849:
+                _note("⚠ Inkling braucht einen neueren Build (≥ b12849) – unter 'llama.cpp Build' wählen.")
             _note("GPU: " + ("AMD erkannt → --device " + amd_dev if gpu_available
                                           else "keine AMD-eGPU → CPU-Modus (--device none, -ngl 0)"))
             if fa_fixed_v:
@@ -3259,6 +3359,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         stderr=subprocess.PIPE,
                         cwd=build["root"] if os.path.isdir(build["root"]) else None,
                     )
+                _current_model = Path(body.get("model", "")).name
                 threading.Thread(target=_drain_stderr, args=(server_process,), daemon=True).start()
                 self.send_json({"ok": True, "gpu": gpu_available})
             except Exception as e:
@@ -3268,6 +3369,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with proc_lock:
                 _stop_process(server_process)
             globals()["_router_mode"] = False
+            # llama-server, den ein früherer Launcher hinterlassen hat, ebenfalls beenden
+            foreign = foreign_llama_server(SERVER_PORT)
+            if foreign and not stop_foreign(foreign["pid"]):
+                self.send_json({"ok": False, "error": "Fremder llama-server (PID %d) konnte nicht beendet werden"
+                                                      % foreign["pid"]})
+                return
             self.send_json({"ok": True})
 
         elif self.path == "/api/model-info":
@@ -3378,7 +3485,9 @@ def main():
         sys.exit("Diese Version ist für macOS (Intel) mit AMD-eGPU. "
                  "Für Linux: https://github.com/bagueDev/V.I.N.CENT")
     print(f"bagueDev Community Launcher v{VERSION}  ->  http://localhost:{LAUNCHER_PORT}")
-    print(f"Modelle: {', '.join(models_dirs)}")
+    print(f"Modelle:      {', '.join(models_dirs)}")
+    if not BUILDS:
+        print(f"⚠️  llama-server nicht gefunden: {LLAMA_SERVER} – Pfad in config.json prüfen")
     for b in BUILDS:
         print(f"llama.cpp:    {b['name']} {b['version']}  ({b['server']})")
     ppt = vegappt_status(with_power=False)
@@ -3386,6 +3495,12 @@ def main():
                               if ppt else "nicht installiert – ohne Power-Limit kann die Vega unter Last abstürzen"))
     print("AMD-GPU:      " + ("erkannt" if has_amd_gpu() else "nicht erkannt → CPU-Modus"))
     print("Ctrl+C zum Beenden\n")
+
+    def _on_signal(signum, frame):
+        raise KeyboardInterrupt
+    # kill / Terminal-Fenster schließen: wie Ctrl+C, damit llama-server nicht verwaist weiterläuft
+    signal.signal(signal.SIGTERM, _on_signal)
+    signal.signal(signal.SIGHUP, _on_signal)
 
     httpd = http.server.HTTPServer(("localhost", LAUNCHER_PORT), Handler)
 
