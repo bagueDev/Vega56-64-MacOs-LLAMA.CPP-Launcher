@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.3.1] - 01 Dec 2026
+
+### Geändert
+- **Token Monitor eingeklappt:** Der Kopf zeigt jetzt nur Token/s und Kontext-Auslastung („16.8 t/s · 836 / 4096“) und wird in der Seitenleiste nicht mehr abgeschnitten
+- **Neue Screenshots** in der README für das Layout aus 2.3.0 (Launcher-Gliederung, eGPU-Karte, Token Monitor, Sensoren)
+
+---
+
 ## [2.3.0] - 01 Dec 2026
 
 ### Geändert
