@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.2.0] - 01 Dec 2026
+
+### Neu
+- **Launcher einklappbar:** Die Karten eGPU, Modell-Verzeichnisse, Modell wählen und Log lassen sich einklappen und zeigen eingeklappt das Wichtigste im Kopf (Power-Limit, Anzahl Ordner, gewähltes Modell, letzte Log-Zeile). eGPU und Verzeichnisse sind anfangs zu; ohne eingetragenen Ordner klappt die Verzeichnis-Karte von selbst auf
+- **Optionen in Gruppen:** Immer sichtbar bleiben Kontext, Build, GPU Layers, Port, Max Tokens, MCP Proxy und die Speicher-Prognose. Leistung, Template & Reasoning, Speculative Decoding, Router, Sampling und Befehl sind eigene Gruppen; eingeklappt zeigen sie die Werte, die vom Standard abweichen (z. B. „FA an · Cache K q8_0“)
+- **Felder nur bei Bedarf:** Draft-Tokens nur mit Speculative Decoding, das Draft-Modell nur bei `draft-mtp`/`draft-simple`, Models Max und Preset nur im Router-Modus, die Zahl für CPU-MoE nur bei gesetztem Haken
+- **Aktionsleiste unten:** Status und Starten/Stoppen/Chat/Llama bleiben beim Scrollen am unteren Fensterrand stehen
+- **Chat-Seitenleiste:** Sensoren stehen jetzt unter dem Token Monitor; Token Monitor, Sensoren, System Prompt und Continue.dev sind einklappbar und zeigen eingeklappt Live-Werte (Token/s, Tokens, Kontext-Auslastung · Temperatur, Watt, GPU-Last, freier RAM · Anfang des Prompts · API-Adresse). Die Seitenleiste ist 10 % breiter
+- Ob ein Bereich offen oder zu ist, merkt sich der Browser
+
+---
+
 ## [2.1.1] - 30 Nov 2026
 
 ### Geändert
