@@ -2415,12 +2415,7 @@ HTML_CHAT = r"""<!DOCTYPE html>
     const t = id => ((document.getElementById(id) || {}).textContent || '').trim();
     const ok = v => v && v !== '--' && v !== '\u2014';
     const set = (id, txt) => { const el = document.getElementById(id); if (el && el.textContent !== txt) { el.textContent = txt; el.title = txt; } };
-    const tok = [];
-    if (ok(t('statTps'))) tok.push(t('statTps') + ' t/s');
-    const [used, lim] = t('ctxUsed').split('/').map(x => parseInt(x));
-    if (lim) tok.push('Ktx ' + Math.round(100 * (used || 0) / lim) + ' %');
-    tok.push(t('statTotal') + ' Tok');
-    set('sumTokens', tok.join(' · '));
+    set('sumTokens', (ok(t('statTps')) ? t('statTps') + ' t/s · ' : '') + t('ctxUsed'));
     const sen = [];
     if (ok(t('senGpu'))) sen.push(t('senGpu'));
     if (ok(t('senPpt'))) sen.push(t('senPpt'));

@@ -158,7 +158,7 @@ Der Launcher zeigt an, ob das Limit aktiv ist, und warnt, wenn nicht:
 | **Sprachausgabe** mit macOS-Stimmen (offline), Antwort per **Stopp-Knopf** abbrechen | ✅ |
 | **MCP Proxy** (`--webui-mcp-proxy`): die llama.cpp-WebUI (🦙 Llama) mit einem MCP-Server verbinden, z. B. [V.I.N.C.E.N.T.](https://github.com/bagueDev/V.I.N.CENT) | ✅ |
 
-<img src="assets/screenshots/launcher-parameter.png" width="527" alt="Launcher-Parameter: Kontext, llama.cpp-Build, GPU-Layers, Threads, KV-Cache, Batch, Flash Attention, Template-Fixes, Speculative Decoding, CPU-MoE, Router-Modus, Draft-Modell">
+<img src="assets/screenshots/launcher-parameter.png" width="527" alt="Launcher mit aufklappbaren Karten: eGPU, Modell-Verzeichnisse, Modell, Basis (Kontext, Build, GPU-Layers, KV-Cache, Flash Attention, Max Tokens, Reasoning, Chat-Vorlage), Erweitert, Speculative · MoE · Router, Sampling, Speicher-Prognose, Befehl, Log und Aktionsleiste mit Prognose">
 
 ```bash
 cp config.example.json config.json   # optional – ohne config.json gelten Standardpfade
