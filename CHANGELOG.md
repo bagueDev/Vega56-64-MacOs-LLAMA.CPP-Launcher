@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.3.0] - 01 Dec 2026
+
+### Geändert
+- **Gliederung aus der Apple-Silicon-Edition:** Jeder Bereich ist eine eigene Karte – eGPU, Modell-Verzeichnisse, Modell, **Basis** (Kontext, Build, GPU Layers, Cache K/V, Flash Attn, Max Tokens, Reasoning, Chat-Vorlage mit GGUF-Hinweis), **Erweitert** (Port, Threads, Batch/U-Batch, MCP, Jinja), **Speculative · MoE · Router**, Sampling, **Speicher-Prognose**, Befehl und Log. Eingeklappt zeigt jede Karte den aktuellen Stand, z. B. „4k Kontext · Cache q4_0/q4_0 · FA aus · Stabil · b11429“. Vega-Standards bleiben: Flash Attention aus, CPU-MoE 15
+- **Chat-Seitenleiste im Stil der Apple-Silicon-Edition:** jeder Bereich mit Rahmen und Werten rechts in der Kopfzeile, Dev Notes ebenfalls einklappbar, Seitenleiste 339 px breit
+
+### Neu
+- **Prognose in der Aktionsleiste:** „✓ Passt · 3,9 GB / 8,0 GB“ in Grün/Gelb/Rot, ein Klick öffnet die Speicher-Prognose. Die Prognose nennt jetzt den Grund, wenn es knapp wird, und rechnet nach Start und Stopp des Servers neu
+- **Verwaister llama-server:** Läuft auf dem Port ein llama-server, den ein früherer (hart beendeter) Launcher hinterlassen hat, zeigt der Status ihn als „(extern)“; Starten und Stoppen beenden ihn. Der Launcher beendet llama-server jetzt auch bei `kill` oder geschlossenem Terminal-Fenster
+- Die Launcher-Seite übernimmt nach dem Neuladen einen laufenden Server (Stoppen/Chat/Llama sofort aktiv)
+- Das Log klappt bei einem Fehler von selbst auf; die Köpfe zeigen Modellgröße und Anzahl der Modelle
+
+### Behoben
+- Die Statuszeile zeigte statt des Modells den Namen des Modellordners
+- Inkling-Hinweis prüft die Build-Nummer statt des Ordners; doppelt gelistete macOS-Stimmen ausgeblendet; Warnung beim Start, wenn `llama-server` fehlt; Fehler beim Stoppen werden angezeigt
+
+---
+
 ## [2.2.0] - 01 Dec 2026
 
 ### Neu
