@@ -50,7 +50,7 @@ def _load_config():
 
 _cfg = _load_config()
 LLAMA_CPP_DIR = os.path.expanduser(_cfg["llama_cpp_dir"])
-VERSION = "2.3.1"
+VERSION = "2.4.0"
 LLAMA_SERVER = os.path.expanduser(_cfg["llama_server"])
 
 
@@ -70,14 +70,18 @@ def _find_builds():
             continue
         version = ""
         try:
-            out = subprocess.run([server, "--version"], capture_output=True, text=True, timeout=15)
+            out = subprocess.run([server, "--version"], capture_output=True, text=True, errors="replace", timeout=15)
             m = re.search(r"\(build (\d+)", out.stdout + out.stderr)
             version = "b" + m.group(1) if m else ""
         except Exception:
             pass
         # Arbeitsordner = llama.cpp-Wurzel (…/build/bin/llama-server -> drei Ebenen hoch)
         root = os.path.dirname(os.path.dirname(os.path.dirname(server)))
-        builds.append({"name": name, "server": server, "version": version, "root": root})
+        bindir = os.path.dirname(os.path.realpath(server))
+        # RPC: als eigene Bibliothek (BUILD_SHARED_LIBS) oder am mitgebauten RPC-Server erkennbar
+        rpc = any(n.startswith("libggml-rpc") or n in ("ggml-rpc-server", "rpc-server")
+                  for n in (os.listdir(bindir) if os.path.isdir(bindir) else []))
+        builds.append({"name": name, "server": server, "version": version, "root": root, "rpc": rpc})
     return builds
 
 
@@ -151,6 +155,10 @@ def _cors_headers(handler):
 server_process = None
 _current_model = ""
 proc_lock = threading.Lock()
+# Helper-Rolle: ggml-rpc-server stellt die Vega einem anderen Rechner (Host) zur Verfügung
+helper_process = None
+_helper_info = {}
+RPC_DEFAULT_PORT = 50052
 # Server-Log: ein Reader-Thread leert stderr laufend (sonst blockiert llama-server,
 # sobald der Pipe-Puffer voll ist); /api/status liefert die neuen Zeilen aus.
 log_buffer = deque(maxlen=500)
@@ -227,6 +235,179 @@ def stop_foreign(pid, timeout=5):
     return True
 
 
+# ── RPC: Helper (ggml-rpc-server) und Host (--rpc) ────────────
+_RPC_ADDR_RE = re.compile(r"^[A-Za-z0-9.\-]+:\d{1,5}$")
+
+
+def rpc_server_binary(build):
+    """RPC-Server aus demselben Build (heißt seit ~b13000 ggml-rpc-server, vorher rpc-server)."""
+    bindir = os.path.dirname(os.path.realpath(build["server"]))
+    for name in ("ggml-rpc-server", "rpc-server"):
+        cand = os.path.join(bindir, name)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def rpc_addresses(raw):
+    """Liste 'host:port' aus Text oder Liste; ohne Port gilt 50052. Ungültiges fällt weg."""
+    items = raw if isinstance(raw, list) else re.split(r"[\s,;]+", str(raw or ""))
+    out = []
+    for it in items:
+        it = str(it).strip()
+        if not it:
+            continue
+        if ":" not in it:
+            it += f":{RPC_DEFAULT_PORT}"
+        if _RPC_ADDR_RE.match(it) and it not in out:
+            out.append(it)
+    return out
+
+
+def tcp_reachable(addr, timeout=2.0):
+    import socket
+    host, port = addr.rsplit(":", 1)
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def rpc_check(servers, build):
+    """Erreichbarkeit und Speicher jedes Helpers (über llama-server --list-devices)."""
+    res = [{"addr": a, "ok": False, "total_mb": None, "free_mb": None, "error": ""} for a in servers]
+    reachable = []
+    for r in res:
+        if tcp_reachable(r["addr"]):
+            reachable.append(r["addr"])
+        else:
+            r["error"] = "nicht erreichbar"
+    if reachable:
+        try:
+            p = subprocess.run([build["server"], "--rpc", ",".join(reachable), "--list-devices"],
+                               capture_output=True, text=True, errors="replace", timeout=30)
+            out = p.stdout + p.stderr
+        except (subprocess.TimeoutExpired, OSError) as e:
+            out = ""
+            for r in res:
+                if r["addr"] in reachable:
+                    r["error"] = "keine Antwort (" + type(e).__name__ + ")"
+        for r in res:
+            if r["addr"] not in reachable or r["error"]:
+                continue
+            m = re.search(r"RPC\d+:\s*" + re.escape(r["addr"]) + r"\s*\((\d+) MiB,\s*(\d+) MiB free\)", out)
+            if m:
+                r.update(ok=True, total_mb=int(m.group(1)), free_mb=int(m.group(2)))
+            elif re.search(r"handshake failed for " + re.escape(r["addr"]), out):
+                # Port offen, aber keine Antwort: RPC-Server hängt oder ist noch mit einem anderen Host verbunden
+                r["error"] = "Port offen, aber kein Handshake – ggml-rpc-server auf dem Helper neu starten"
+            elif "version" in out.lower() and "mismatch" in out.lower():
+                r["error"] = "andere llama.cpp-Version als der Host"
+            else:
+                r["error"] = "antwortet nicht als RPC-Server (andere llama.cpp-Version?)"
+    return res
+
+
+def _default_iface():
+    try:
+        out = subprocess.run(["route", "-n", "get", "default"], capture_output=True, text=True, timeout=3).stdout
+        m = re.search(r"interface:\s*(\S+)", out)
+        return m.group(1) if m else None
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+
+
+_wifi_devs = None
+
+
+def _is_wifi(iface):
+    global _wifi_devs
+    if _wifi_devs is None:
+        _wifi_devs = set()
+        try:
+            out = subprocess.run(["networksetup", "-listallhardwareports"],
+                                 capture_output=True, text=True, timeout=5).stdout
+            for block in out.split("\n\n"):
+                if re.search(r"Hardware Port:\s*(Wi-Fi|WLAN|AirPort)", block):
+                    m = re.search(r"Device:\s*(\S+)", block)
+                    if m:
+                        _wifi_devs.add(m.group(1))
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+    return iface in _wifi_devs
+
+
+def lan_address():
+    """(Interface, IPv4) der Standardroute, z. B. ('en1', '192.168.1.20')."""
+    iface = _default_iface()
+    if not iface:
+        return None, None
+    try:
+        ip = subprocess.run(["ipconfig", "getifaddr", iface], capture_output=True, text=True,
+                            timeout=3).stdout.strip() or None
+    except (subprocess.TimeoutExpired, OSError):
+        ip = None
+    return iface, ip
+
+
+_net_prev = {}
+
+
+def net_rate(iface):
+    """Empfangen/Senden in KB/s seit dem letzten Aufruf (netstat -ib)."""
+    if not iface:
+        return None
+    try:
+        out = subprocess.run(["netstat", "-ib", "-I", iface], capture_output=True, text=True, timeout=3).stdout
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    lines = out.strip().splitlines()
+    if len(lines) < 2:
+        return None
+    head, row = lines[0].split(), lines[1].split()
+    try:
+        rx, tx = int(row[head.index("Ibytes")]), int(row[head.index("Obytes")])
+    except (ValueError, IndexError):
+        return None
+    now = time.time()
+    prev = _net_prev.get(iface)
+    _net_prev[iface] = (now, rx, tx)
+    if not prev or now - prev[0] <= 0:
+        return {"rx_kbs": 0, "tx_kbs": 0}
+    dt = now - prev[0]
+    return {"rx_kbs": round((rx - prev[1]) / 1024 / dt), "tx_kbs": round((tx - prev[2]) / 1024 / dt)}
+
+
+def helper_peers(pid):
+    """IP-Adressen der Hosts, die gerade mit dem RPC-Server verbunden sind."""
+    try:
+        out = subprocess.run(["lsof", "-nP", "-a", "-p", str(pid), "-iTCP", "-sTCP:ESTABLISHED", "-Fn"],
+                             capture_output=True, text=True, timeout=3).stdout
+    except (subprocess.TimeoutExpired, OSError):
+        return []
+    peers = []
+    for line in out.splitlines():
+        m = re.match(r"n.*->\[?([0-9a-fA-F.:]+?)\]?:\d+$", line)
+        if m and m.group(1) not in peers:
+            peers.append(m.group(1))
+    return peers
+
+
+def is_network_path(path):
+    """Liegt die Datei auf einem Netzlaufwerk (SMB/AFP/NFS/WebDAV)? Laden dauert dann deutlich länger."""
+    try:
+        out = subprocess.run(["mount"], capture_output=True, text=True, timeout=3).stdout
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    best, kind = "", ""
+    for line in out.splitlines():
+        m = re.match(r".+? on (.+) \((\w+)", line)
+        if m and (path == m.group(1) or path.startswith(m.group(1).rstrip("/") + "/")) and len(m.group(1)) > len(best):
+            best, kind = m.group(1), m.group(2)
+    return kind in ("smbfs", "afpfs", "nfs", "webdav")
+
+
 # ── macOS: AMD-eGPU erkennen und auslesen ─────────────────────
 def _ioreg_accelerators():
     """IOAccelerator-Einträge (Klasse + PerformanceStatistics) aus ioreg."""
@@ -273,7 +454,7 @@ def _detect_amd_gpu():
         return True
     try:
         out = subprocess.run(["system_profiler", "SPDisplaysDataType"],
-                             capture_output=True, text=True, timeout=8).stdout
+                             capture_output=True, text=True, errors="replace", timeout=8).stdout
         return "AMD" in out or "Radeon" in out
     except Exception:
         return False
@@ -548,27 +729,72 @@ def _fit_suggestion(stdout, stderr):
     return sug
 
 
+def _fit_base(binary, p, amd_dev):
+    """Gemeinsame Argumente für llama-fit-params (Prognose und Verteilung): Modell, Kontext, Cache,
+    Geräte (Vega + RPC-Helper)."""
+    base = [binary, "-m", p["model"], "-c", str(p["ctx"]), "-ctk", p["cache_k"], "-ctv", p["cache_v"],
+            "-fa", p["flash_attn"], "-b", str(p["batch"]), "-ub", str(p["ubatch"])]
+    rpc = p.get("rpc") or []
+    devs_list = ([amd_dev] if amd_dev else []) + [f"RPC{i}" for i in range(len(rpc))]
+    if rpc:
+        base += ["--rpc", ",".join(rpc)]          # vor -dev, sonst gibt es RPC0 noch nicht
+    base += ["-dev", ",".join(devs_list)] if devs_list else ["-dev", "none"]
+    return base, devs_list
+
+
+def vega_first_split(binary, p, amd_dev):
+    """--tensor-split, das die Vega zuerst füllt (bis auf FIT_MARGIN_MB Reserve) und nur den Rest
+    nach freiem Speicher auf die Helper legt. llama.cpp selbst verteilt nach freiem Speicher – ein
+    M4 mit 12 GB bekäme mehr als die Vega mit 8 GB, obwohl die Vega die dreifache Bandbreite hat.
+    Rückgabe: Liste mit Anteilen in Prozent je Gerät (Vega zuerst) oder None."""
+    if not (p.get("rpc") and amd_dev):
+        return None
+    base, _ = _fit_base(binary, p, amd_dev)
+    args = base + ["-ngl", str(p["ngl"]), "-fit", "off", "-v"]
+    if p.get("n_cpu_moe"):
+        args += ["--n-cpu-moe", str(p["n_cpu_moe"])]
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=FIT_TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    bd = _fit_breakdown(r.stderr)
+    if not bd or len(bd["devices"]) < 2:
+        return None
+    devs = bd["devices"]
+    vega, helpers = devs[0], devs[1:]
+    layered = sum(d["model"] + d["context"] for d in devs)        # wächst mit den Schichten
+    if layered <= 0:
+        return None
+    cap = min(vega["total"], vega["free"]) - FIT_MARGIN_MB - vega["compute"]
+    f = max(0.0, min(1.0, cap / layered))
+    free = [max(d["free"], 1) for d in helpers]
+    return [round(f * 100, 1)] + [round((1 - f) * 100 * x / sum(free), 1) for x in free]
+
+
 def fit_check(p):
     """Passt das Modell mit diesen Einstellungen in VRAM und RAM? status: ok / warn / fail.
-    p: build, model, ctx, cache_k, cache_v, flash_attn, batch, ubatch, ngl, n_cpu_moe, draft."""
+    p: build, model, ctx, cache_k, cache_v, flash_attn, batch, ubatch, ngl, n_cpu_moe, draft,
+    rpc (Helper), dist ("vega" = Vega zuerst füllen, "mem" = llama.cpp nach freiem Speicher)."""
     binary = fit_params_binary(p["build"])
     if not binary:
         return {"available": False,
                 "reason": "llama-fit-params fehlt in diesem Build – mit ./update-llama.sh neu bauen"}
     amd_dev = amd_vulkan_device() if has_amd_gpu() else None
-    base = [binary, "-m", p["model"], "-c", str(p["ctx"]), "-ctk", p["cache_k"], "-ctv", p["cache_v"],
-            "-fa", p["flash_attn"], "-b", str(p["batch"]), "-ub", str(p["ubatch"])]
-    base += ["-dev", amd_dev] if amd_dev else ["-dev", "none"]
-    args = base + ["-ngl", str(p["ngl"] if amd_dev else 0)]
-    if p["n_cpu_moe"]:
-        args += ["--n-cpu-moe", str(p["n_cpu_moe"])]
+    rpc = p.get("rpc") or []
+    base, devs_list = _fit_base(binary, p, amd_dev)
     draft_mb = 0
     if p.get("draft") and os.path.isfile(p["draft"]):
         draft_mb = os.path.getsize(p["draft"]) // 1048576 if amd_dev else 0
 
     with _fit_lock:
+        split = vega_first_split(binary, p, amd_dev) if p.get("dist", "vega") == "vega" else None
+        if split:
+            base += ["-ts", ",".join(str(x) for x in split)]
+        args = base + ["-ngl", str(p["ngl"] if devs_list else 0)]
+        if p["n_cpu_moe"]:
+            args += ["--n-cpu-moe", str(p["n_cpu_moe"])]
         try:
-            r = subprocess.run(args + ["-v"], capture_output=True, text=True, timeout=FIT_TIMEOUT)
+            r = subprocess.run(args + ["-v"], capture_output=True, text=True, errors="replace", timeout=FIT_TIMEOUT)
         except subprocess.TimeoutExpired:
             return {"available": True, "status": "unknown", "error": "Prognose dauerte zu lange"}
         except OSError as e:
@@ -592,8 +818,11 @@ def fit_check(p):
         notes = []
         if devs:
             if need > free:
-                status = "fail"
-                notes.append("Mehr als der VRAM der Vega")
+                # läuft trotzdem: der Treiber lagert den Rest in den Arbeitsspeicher aus (gemessen:
+                # Gemma-4-26B, 9,3 GB auf 8 GB, b12849 ~10 t/s) – langsamer, aber kein Abbruch
+                status = "warn"
+                notes.append(("Mehr als der GPU-Speicher aller Geräte" if rpc else "Mehr als der VRAM der Vega")
+                             + " – der Rest läuft über den Arbeitsspeicher (langsamer)")
             elif free - need < FIT_MARGIN_MB:
                 status = "warn"
                 notes.append("Weniger als 1 GB VRAM-Reserve")
@@ -610,12 +839,14 @@ def fit_check(p):
                 status = "warn"
                 notes.append("Wenig freier Arbeitsspeicher übrig")
         res = {"available": True, "status": status, "gpu": bool(devs), "vram": vram, "ram": ram,
-               "notes": notes, "suggestion": None}
+               "notes": notes, "suggestion": None, "split": split,
+               "devices": [{"name": d["name"], "self_mb": d["self"], "total_mb": d["total"]} for d in devs]
+                          if len(devs) > 1 else []}
         if vram and status != "ok":
             # llama.cpp selbst verteilen lassen: ohne -ngl, Reserve inkl. Draft-Modell
             try:
                 r2 = subprocess.run(base + ["--fit-target", str(FIT_MARGIN_MB + draft_mb), "-v"],
-                                    capture_output=True, text=True, timeout=FIT_TIMEOUT)
+                                    capture_output=True, text=True, errors="replace", timeout=FIT_TIMEOUT)
                 sug = _fit_suggestion(r2.stdout, r2.stderr)
                 if sug and sug["vram_mb"] is not None:
                     sug["fits"] = sug["vram_mb"] + draft_mb <= vram["free_mb"]
@@ -1023,6 +1254,41 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   .fit-pill.ok{color:var(--green);border-color:rgba(0,229,160,.35);}
   .fit-pill.warn{color:#f2b33d;border-color:rgba(242,179,61,.4);}
   .fit-pill.fail{color:#ff5c5c;border-color:rgba(255,92,92,.4);}
+  /* Rolle Host/Helper */
+  .role-bar{width:100%;max-width:640px;display:flex;align-items:center;gap:12px;margin:-14px 0 16px;flex-wrap:wrap;}
+  .role-label{font-size:.65rem;text-transform:uppercase;letter-spacing:.12em;color:var(--muted);}
+  .role-seg{display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--surface);}
+  .role-seg button{background:transparent;border:0;color:var(--muted);font-family:var(--mono);font-size:.75rem;
+                   padding:7px 18px;cursor:pointer;transition:background .15s,color .15s;}
+  .role-seg button+button{border-left:1px solid var(--border);}
+  .role-seg button.on{background:var(--accent);color:#000;font-weight:600;}
+  .role-hint{font-size:.68rem;color:var(--muted);}
+  body.role-helper .host-only{display:none !important;}
+  body:not(.role-helper) .helper-only{display:none !important;}
+  .helper-addr{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;background:var(--bg);
+               border:1px solid var(--border);border-radius:8px;font-size:.72rem;color:var(--muted);margin-bottom:14px;}
+  .helper-addr code{color:var(--green);font-size:.85rem;}
+  .btn-mini{background:transparent;color:var(--muted);border:1px solid var(--border);border-radius:4px;
+            font-family:var(--mono);font-size:.65rem;padding:3px 8px;cursor:pointer;}
+  .btn-mini:hover{color:var(--text);border-color:var(--muted);}
+  .helper-note,.rpc-hint{font-size:.68rem;color:var(--muted);margin-top:10px;line-height:1.6;}
+  .helper-note.warn{color:#f2b33d;}
+  .rpc-hint{margin:0 0 10px;}
+  .rpc-row{display:flex;gap:8px;align-items:center;}
+  .rpc-list{margin-top:10px;display:flex;flex-direction:column;gap:6px;font-size:.72rem;}
+  .rpc-item{display:flex;justify-content:space-between;gap:10px;padding:7px 12px;background:var(--bg);
+            border:1px solid var(--border);border-radius:6px;}
+  .rpc-item.ok .rpc-state{color:var(--green);} .rpc-item.bad .rpc-state{color:#ff5c5c;}
+  .rpc-warn{color:#f2b33d;font-size:.68rem;}
+  .metric-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;}
+  .metric{background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px 12px;min-width:0;}
+  .metric.wide{grid-column:1 / -1;}
+  .m-label{font-size:.6rem;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;}
+  .m-val{font-size:1.05rem;margin-top:4px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .m-sub{font-size:.62rem;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .m-bar{height:4px;background:var(--border);border-radius:2px;margin-top:7px;overflow:hidden;}
+  .m-bar>div{height:100%;width:0;background:var(--green);transition:width .4s;}
+  .m-bar>div.warn{background:#f2b33d;} .m-bar>div.hot{background:#ff5c5c;}
   .action-bar .btn-row{margin-top:8px;}
   .no-models{text-align:center;padding:20px;color:var(--muted);font-size:0.8rem;}
   .dev-notes-bar{display:flex;align-items:center;justify-content:center;gap:8px;padding:16px 0 4px;font-size:0.7rem;color:var(--muted);}
@@ -1056,6 +1322,16 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   <button class="btn-about" onclick="showAbout()" title="About">ℹ</button>
 </div>
 
+<!-- ROLLE -->
+<div class="role-bar">
+  <span class="role-label">Rolle</span>
+  <div class="role-seg">
+    <button id="roleHost" onclick="setRole('host')" title="Lädt ein Modell und startet llama-server (optional mit Helpern über RPC)">Host</button>
+    <button id="roleHelper" onclick="setRole('helper')" title="Stellt die Vega über ggml-rpc-server einem anderen Rechner zur Verfügung">Helper</button>
+  </div>
+  <span class="role-hint" id="roleHint"></span>
+</div>
+
 <!-- eGPU -->
 <details class="card sec" id="foldEgpu">
   <summary><span class="section-title">eGPU · AMD Vega</span><span class="sec-sum" id="sumEgpu">Prüfe …</span></summary>
@@ -1070,8 +1346,63 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   </div>
 </details>
 
+<!-- HELPER (nur Rolle Helper) -->
+<details class="card sec helper-only" id="foldHelper" open>
+  <summary><span class="section-title">Helper · RPC-Server</span><span class="sec-sum" id="sumHelper">gestoppt</span></summary>
+  <div class="sec-body">
+  <div class="helper-addr">Auf dem Host eintragen: <code id="helperAddr">–</code>
+    <button class="btn-mini" onclick="copyHelperAddr()">Kopieren</button></div>
+  <div class="options">
+    <div class="opt-group">
+      <div class="opt-label" title="Muss dieselbe llama.cpp-Version sein wie auf dem Host">Build</div>
+      <select class="opt-input" id="helperBuild" style="cursor:pointer;"></select>
+    </div>
+    <div class="opt-group">
+      <div class="opt-label">Port</div>
+      <input class="opt-input" id="helperPort" value="50052" type="number">
+    </div>
+    <div class="opt-group">
+      <div class="opt-label" title="RPC hat keine Anmeldung: nur LAN-Adresse ist die sichere Wahl">Erreichbar über</div>
+      <select class="opt-input" id="helperBind" style="cursor:pointer;">
+        <option value="lan">nur LAN-Adresse</option>
+        <option value="all">alle Netzwerke (0.0.0.0)</option>
+      </select>
+    </div>
+    <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;"
+         title="Modellteile auf diesem Mac zwischenspeichern – ab dem zweiten Start muss der Host sie nicht mehr übers Netz schicken">
+      <input type="checkbox" id="helperCache" checked style="width:16px;height:16px;cursor:pointer;">
+      <span style="font-size:0.7rem;color:var(--muted);">Cache</span>
+    </div>
+  </div>
+  <div class="helper-note" id="helperNote"></div>
+  </div>
+</details>
+
+<!-- GPU-METRIKEN (nur Rolle Helper: ohne Modell gibt es keinen Chat mit Token-Werten) -->
+<details class="card sec helper-only" id="foldMetrics" open>
+  <summary><span class="section-title">GPU-Metriken</span><span class="sec-sum" id="sumMetrics">–</span></summary>
+  <div class="sec-body">
+  <div class="metric-grid">
+    <div class="metric"><div class="m-label">Temperatur</div><div class="m-val" id="mTemp">–</div>
+      <div class="m-sub" id="mTempSub">&nbsp;</div><div class="m-bar"><div id="mTempBar"></div></div></div>
+    <div class="metric"><div class="m-label">Leistung</div><div class="m-val" id="mPower">–</div>
+      <div class="m-sub" id="mPowerSub">&nbsp;</div><div class="m-bar"><div id="mPowerBar"></div></div></div>
+    <div class="metric"><div class="m-label">GPU-Last</div><div class="m-val" id="mUtil">–</div>
+      <div class="m-sub" id="mUtilSub">&nbsp;</div><div class="m-bar"><div id="mUtilBar"></div></div></div>
+    <div class="metric"><div class="m-label">VRAM</div><div class="m-val" id="mVram">–</div>
+      <div class="m-sub" id="mVramSub">&nbsp;</div><div class="m-bar"><div id="mVramBar"></div></div></div>
+    <div class="metric"><div class="m-label">Lüfter</div><div class="m-val" id="mFan">–</div>
+      <div class="m-sub" id="mFanSub">&nbsp;</div></div>
+    <div class="metric"><div class="m-label">Netzwerk</div><div class="m-val" id="mNet">–</div>
+      <div class="m-sub" id="mNetSub">&nbsp;</div></div>
+    <div class="metric wide"><div class="m-label">Host</div><div class="m-val" id="mPeers">–</div>
+      <div class="m-sub" id="mPeersSub">&nbsp;</div></div>
+  </div>
+  </div>
+</details>
+
 <!-- MODELL-VERZEICHNISSE -->
-<details class="card sec" id="foldDirs">
+<details class="card sec host-only" id="foldDirs">
   <summary><span class="section-title">Modell-Verzeichnisse</span><span class="sec-sum" id="sumDirs"></span></summary>
   <div class="sec-body">
   <div class="dir-list" id="dirList"></div>
@@ -1102,7 +1433,7 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
 </div>
 
 <!-- MODELL -->
-<details class="card sec" id="foldModel" open>
+<details class="card sec host-only" id="foldModel" open>
   <summary><span class="section-title">Modell</span><span class="sec-sum" id="sumModel">kein Modell gewählt</span></summary>
   <div class="sec-body">
   <div class="model-list" id="modelList">
@@ -1112,7 +1443,7 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
 </details>
 
 <!-- BASIS: was man oft ändert -->
-<details class="card sec" id="foldBasis" open>
+<details class="card sec host-only" id="foldBasis" open>
   <summary><span class="section-title">Basis</span><span class="sec-sum" id="sumBasis"></span></summary>
   <div class="sec-body">
   <div class="options">
@@ -1183,7 +1514,7 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
 </details>
 
 <!-- ERWEITERT: einmal einstellen, selten ändern -->
-<details class="card sec" id="foldAdv">
+<details class="card sec host-only" id="foldAdv">
   <summary><span class="section-title">Erweitert</span><span class="sec-sum" id="sumAdv"></span></summary>
   <div class="sec-body">
   <div class="options">
@@ -1219,8 +1550,31 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   </div>
 </details>
 
+<!-- RPC-VERBUND (Host) -->
+<details class="card sec host-only" id="foldRpc">
+  <summary><span class="section-title" title="llama-server --rpc: weitere Rechner steuern GPU-Speicher bei">RPC-Verbund</span><span class="sec-sum" id="sumRpc">aus</span></summary>
+  <div class="sec-body">
+  <div class="rpc-hint">Weitere Rechner steuern GPU-Speicher bei. Dort läuft <code>ggml-rpc-server</code>
+    (in diesem Launcher: Rolle „Helper“). Alle Rechner brauchen dieselbe llama.cpp-Version.</div>
+  <div class="rpc-row">
+    <input class="opt-input" id="rpcServers" style="flex:1;" placeholder="192.168.1.30:50052, …"
+           title="Helper als host:port, mehrere mit Komma. Leer = kein RPC.">
+    <button class="btn-mini" style="padding:7px 12px;" onclick="checkRpc()">Helper prüfen</button>
+  </div>
+  <div class="rpc-row" style="margin-top:10px;">
+    <span class="opt-label" style="white-space:nowrap;">Verteilung</span>
+    <select class="opt-input" id="rpcDist" style="flex:1;cursor:pointer;"
+            title="Vega zuerst: die Vega wird bis auf 1 GB Reserve gefüllt, nur der Rest geht an die Helper (Vega hat die höchste Speicherbandbreite). Nach Speicher: llama.cpp verteilt nach freiem Speicher jedes Geräts.">
+      <option value="vega">Vega zuerst – Rest auf die Helper (schneller)</option>
+      <option value="mem">nach freiem Speicher (llama.cpp-Standard)</option>
+    </select>
+  </div>
+  <div class="rpc-list" id="rpcList"></div>
+  </div>
+</details>
+
 <!-- SPECULATIVE · MOE · ROUTER -->
-<details class="card sec" id="foldSpec">
+<details class="card sec host-only" id="foldSpec">
   <summary><span class="section-title">Speculative · MoE · Router</span><span class="sec-sum" id="sumSpec"></span></summary>
   <div class="sec-body">
   <div class="options">
@@ -1249,9 +1603,9 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
       <div style="font-size:0.65rem;color:var(--muted);margin-top:4px;">MTP-Head (mtp-*.gguf) für draft-mtp · kleines LLM für draft-simple</div>
     </div>
     <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;flex-wrap:wrap;grid-column:1/-1;">
-      <input type="checkbox" id="cpuMoe" checked style="width:16px;height:16px;cursor:pointer;">
+      <input type="checkbox" id="cpuMoe" style="width:16px;height:16px;cursor:pointer;">
       <span style="font-size:0.7rem;color:var(--muted);" title="Experten-Gewichte von N Layern im RAM rechnen – nötig, wenn ein MoE-Modell nicht in die 8 GB VRAM passt">CPU-MoE</span>
-      <input class="opt-input" id="nCpuMoe" value="15" type="number" min="0" max="128" style="width:50px;padding:4px 6px;" title="Anzahl MoE-Schichten auf der CPU">
+      <input class="opt-input" id="nCpuMoe" value="10" type="number" min="0" max="128" style="width:50px;padding:4px 6px;" title="Anzahl MoE-Schichten auf der CPU">
     </div>
     <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;grid-column:1/-1;flex-wrap:wrap;">
       <input type="checkbox" id="routerMode" style="width:16px;height:16px;cursor:pointer;">
@@ -1268,7 +1622,7 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
 </details>
 
 <!-- SAMPLING -->
-<details class="card sec" id="foldSampling">
+<details class="card sec host-only" id="foldSampling">
   <summary><span class="section-title">Sampling</span><span class="sec-sum" id="sumSampling"></span></summary>
   <div class="sec-body">
   <div class="options">
@@ -1311,7 +1665,7 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
 </details>
 
 <!-- SPEICHER-PROGNOSE -->
-<details class="card sec" id="foldFit" open>
+<details class="card sec host-only" id="foldFit" open>
   <summary><span class="section-title" title="Trockenlauf mit llama-fit-params aus dem gewählten Build: rechnet mit llama.cpp selbst, ohne das Modell zu laden">Speicher-Prognose</span><span class="sec-sum" id="sumFit">–</span></summary>
   <div class="sec-body">
   <div class="fit-box" id="fitBox"><span class="muted">Modell wählen …</span></div>
@@ -1319,7 +1673,7 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
 </details>
 
 <!-- BEFEHL -->
-<details class="card sec" id="foldCmd">
+<details class="card sec host-only" id="foldCmd">
   <summary><span class="section-title">Befehl</span><span class="sec-sum">llama-server-Aufruf ansehen</span></summary>
   <div class="sec-body">
   <div class="cmd-preview" id="cmdPreview" style="margin-top:0;">← Modell wählen</div>
@@ -1339,14 +1693,14 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   <div class="action-top">
     <div class="dot" id="dot"></div>
     <div class="status-txt" id="statusTxt">Server gestoppt</div>
-    <span class="fit-pill" id="fitPill" onclick="showFit()" title="Speicher-Prognose anzeigen">Prognose –</span>
+    <span class="fit-pill host-only" id="fitPill" onclick="showFit()" title="Speicher-Prognose anzeigen">Prognose –</span>
   </div>
   <div class="btn-row">
-    <button class="btn-start" id="btnStart" onclick="startServer()" disabled>▶ Starten</button>
-    <button class="btn-stop"  id="btnStop"  onclick="stopServer()"  disabled>■ Stoppen</button>
-    <button class="btn-chat"  id="btnChat"  onclick="openChat()"    disabled>Chat →</button>
-    <button class="btn-llama"  id="btnLlama" onclick="openLlama()"  disabled>🦙 Llama</button>
-    <button class="btn-reload" onclick="loadModels()" title="Modelle neu laden">⟳</button>
+    <button class="btn-start" id="btnStart" onclick="startAction()" disabled>▶ Starten</button>
+    <button class="btn-stop"  id="btnStop"  onclick="stopAction()"  disabled>■ Stoppen</button>
+    <button class="btn-chat host-only"  id="btnChat"  onclick="openChat()"    disabled>Chat →</button>
+    <button class="btn-llama host-only"  id="btnLlama" onclick="openLlama()"  disabled>🦙 Llama</button>
+    <button class="btn-reload host-only" onclick="loadModels()" title="Modelle neu laden">⟳</button>
   </div>
 </div>
 
@@ -1363,6 +1717,9 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
 </div>
 
 <script>
+let role = localStorage.getItem('role') === 'helper' ? 'helper' : 'host';
+let helperRunning = false;
+const rpcState = {};
 let selectedModel = null;
 let models_dirs = [];
 let pollInterval = null;
@@ -1652,7 +2009,8 @@ async function runFitCheck() {
     cache_type_k: v('cacheTypeK'), cache_type_v: v('cacheTypeV'), flash_attn: v('flashAttn'),
     batch_size: parseInt(v('batchSize')), ubatch_size: parseInt(v('ubatchSize')), ngl: parseInt(v('ngl')),
     cpu_moe: document.getElementById('cpuMoe').checked, n_cpu_moe: parseInt(v('nCpuMoe')),
-    spec_type: v('specType'), model_draft: v('modelDraft').trim(),
+    spec_type: v('specType'), model_draft: v('modelDraft').trim(), rpc_servers: rpcList(),
+    rpc_dist: v('rpcDist'),
   };
   try {
     const r = await fetch('/api/fit-check', {method:'POST', headers:{'Content-Type':'application/json'},
@@ -1696,6 +2054,12 @@ function renderFit(d) {
          ' · Rechenpuffer ' + fitGb(vr.compute_mb) + (vr.draft_mb ? ' · Draft ' + fitGb(vr.draft_mb) : '') + '</span><br>';
   } else {
     h += '<span class="muted">CPU-Modus – keine AMD-GPU, alles im RAM</span><br>';
+  }
+  if (d.devices && d.devices.length > 1) {
+    h += '<span class="muted">Pro Gerät: ' + d.devices.map((x, i) =>
+      fitEsc(x.name.replace(/\s*\(.*\)$/, '')) + ' ' + fitGb(x.self_mb) + ' / ' + fitGb(x.total_mb) +
+      (d.split ? ' (' + String(d.split[i]).replace('.', ',') + ' %)' : '')).join(' · ') +
+      (d.split ? ' · Vega zuerst' : ' · nach Speicher') + '</span><br>';
   }
   if (d.ram) h += 'RAM: ' + fitGb(d.ram.need_mb) + ' · verfügbar ' + fitGb(d.ram.free_mb);
   const s = d.suggestion;
@@ -1756,6 +2120,18 @@ function getSamplingFlags() {
   return ' --temp ' + v.t + ' --repeat-penalty ' + v.r + ' --top-k ' + v.k + ' --top-p ' + v.p;
 }
 
+function rpcList() {
+  const el = document.getElementById('rpcServers');
+  return el ? el.value.split(/[\s,;]+/).filter(Boolean).map(a => a.includes(':') ? a : a + ':50052') : [];
+}
+function devFlags(ngl) {
+  const rpcs = rpcList();
+  const devs = (gpuAvailable ? [gpuDevice] : []).concat(rpcs.map((_, i) => 'RPC' + i));
+  if (!devs.length) return ' -ngl 0 --device none';
+  const ts = rpcs.length && gpuAvailable && document.getElementById('rpcDist').value === 'vega'
+    ? ' --tensor-split ‹Vega zuerst, wird beim Start berechnet›' : '';
+  return ' -ngl ' + ngl + (rpcs.length ? ' --rpc ' + rpcs.join(',') : '') + ' --device ' + devs.join(',') + ts;
+}
 function updatePreview() {
   updateFoldUI();
   const routerMode = document.getElementById('routerMode').checked;
@@ -1797,14 +2173,14 @@ function updatePreview() {
     cmdStr = '<span>llama-server</span> --models-dir ' + modelsDir +
       ' --models-max ' + modelsMax +
       (modelsPreset ? ' --models-preset ' + modelsPreset : '') +
-      (gpuAvailable ? ' -ngl ' + ngl + ' --device ' + gpuDevice : ' -ngl 0 --device none') +
+      devFlags(ngl) +
       ' --ctx-size ' + ctx + ' --threads ' + threads + ' -tb ' + document.getElementById('threadsBatch').value + ' --port ' + port +
       ' --cache-type-k ' + cacheTypeK + ' --cache-type-v ' + cacheTypeV +
       ' --batch-size ' + batch + ' --ubatch-size ' + ubatch +
       ' --n-predict ' + mt + fa + mcp + moeFlags + getSamplingFlags() + reasoning;
   } else {
     cmdStr = '<span>llama-server</span> -m ' + selectedModel.name +
-      (gpuAvailable ? ' -ngl ' + ngl + ' --device ' + gpuDevice : ' -ngl 0 --device none') +
+      devFlags(ngl) +
       ' --ctx-size ' + ctx + ' --threads ' + threads + ' -tb ' + document.getElementById('threadsBatch').value + ' --port ' + port +
       ' --cache-type-k ' + cacheTypeK + ' --cache-type-v ' + cacheTypeV +
       ' --batch-size ' + batch + ' --ubatch-size ' + ubatch +
@@ -1931,6 +2307,8 @@ async function startServer() {
     sampling_top_k: parseInt(document.getElementById('samplingTopK').value),
     sampling_top_p: parseFloat(document.getElementById('samplingTopP').value),
     sampling_extra: document.getElementById('samplingExtra').value.trim(),
+    rpc_servers: rpcList(),
+    rpc_dist: document.getElementById('rpcDist').value,
   };
   try {
     const r = await fetch('/api/start', {
@@ -1975,7 +2353,9 @@ function pollStatus() {
       const r = await fetch('/api/status');
       const d = await r.json();
       if (d.log_line) addLog(d.log_line);
-      if (d.running) {
+      if (d.running && d.loading) {
+        setStatus('starting', 'Lädt Modell … · ' + d.model);
+      } else if (d.running) {
         setStatus('running', 'Laeuft · Port ' + d.port + ' · ' + d.model);
       } else {
         setStatus('stopped', 'Server beendet – siehe Log');
@@ -1993,7 +2373,7 @@ let lastServerState = '';
 function setStatus(state, text) {
   // Server gestartet/gestoppt -> Speicher hat sich geändert, Prognose neu rechnen
   // (beim Start etwas warten, bis das Modell geladen ist)
-  if (state !== lastServerState && (state === 'running' || state === 'stopped') && lastServerState)
+  if (role === 'host' && state !== lastServerState && (state === 'running' || state === 'stopped') && lastServerState)
     scheduleFitCheck(state === 'running' ? 8000 : 1500);
   lastServerState = state;
   if (state === 'error') document.getElementById('foldLog').open = true;
@@ -2046,21 +2426,42 @@ async function pollEgpu() {
 pollEgpu();
 setInterval(pollEgpu, 3000);
 
+let buildsMeta = [];
+const _bnum = b => parseInt(String(b.version || '').replace(/\D/g, '')) || 0;
 async function loadBuilds() {
   try {
     const r = await fetch('/api/builds');
     const builds = await r.json();
+    buildsMeta = builds;
     const sel = document.getElementById('buildSel');
     sel.innerHTML = '';
     builds.forEach(b => {
       const o = document.createElement('option');
       o.value = b.name;
-      o.textContent = b.name + (b.version ? ' · ' + b.version : '');
+      o.textContent = b.name + (b.version ? ' · ' + b.version : '') + (b.rpc && !/rpc/i.test(b.name) ? ' · RPC' : '');
       sel.appendChild(o);
     });
     const saved = localStorage.getItem('llamaBuild');
     if (saved && builds.some(b => b.name === saved)) sel.value = saved;
-    sel.addEventListener('change', () => localStorage.setItem('llamaBuild', sel.value));
+    else if (builds.length) {
+      // ohne gespeicherte Wahl den neuesten Build (Prompt-Verarbeitung 4–17× schneller als b11429)
+      sel.value = builds.reduce((a, b) => _bnum(b) > _bnum(a) ? b : a).name;
+    }
+    sel.addEventListener('change', () => { localStorage.setItem('llamaBuild', sel.value); renderRpcWarn(); });
+    const hs = document.getElementById('helperBuild');
+    hs.innerHTML = '';
+    const rb = builds.filter(b => b.rpc);
+    rb.forEach(b => {
+      const o = document.createElement('option');
+      o.value = b.name;
+      o.textContent = b.name + (b.version ? ' · ' + b.version : '');
+      hs.appendChild(o);
+    });
+    if (!rb.length) hs.innerHTML = '<option value="">kein Build mit RPC</option>';
+    const hsaved = localStorage.getItem('helperBuild');
+    if (hsaved && rb.some(b => b.name === hsaved)) hs.value = hsaved;
+    hs.addEventListener('change', () => localStorage.setItem('helperBuild', hs.value));
+    renderRpcWarn();
   } catch {}
 }
 loadBuilds().then(updateFoldUI);
@@ -2119,6 +2520,12 @@ function updateFoldUI() {
   setSum('sumSpec', sp.length ? sp.join(' · ') : 'aus');
 
   setSum('sumSampling', opt('samplingPreset'));
+
+  const rpcs = rpcList();
+  const okInfo = rpcs.map(a => rpcState[a]).filter(x => x && x.ok);
+  const gb = okInfo.reduce((n, x) => n + x.free_mb, 0) / 1024;
+  setSum('sumRpc', !rpcs.length ? 'aus'
+    : rpcs.length + ' Helper' + (okInfo.length ? ' · ' + gb.toFixed(1).replace('.', ',') + ' GB frei' : ''));
 }
 document.addEventListener('input', updateFoldUI);
 document.addEventListener('change', updateFoldUI);
@@ -2126,8 +2533,12 @@ updateFoldUI();
 
 loadDirs();
 loadModels();
+fetch('/api/helper/status').then(r => r.json()).then(d => {
+  if (d.running) { helperRunning = true; setRole('helper', true); }
+}).catch(() => {});
 fetch('/api/status').then(r => r.json()).then(d => {
   if (!d.running) return;
+  if (role === 'helper') setRole('host', true);
   setStatus('running', 'Laeuft · Port ' + d.port + ' · ' + d.model);
   document.getElementById('btnStop').disabled = false;
   document.getElementById('btnChat').disabled = false;
@@ -2135,6 +2546,215 @@ fetch('/api/status').then(r => r.json()).then(d => {
   if (d.log_line) addLog(d.log_line);
   pollStatus();
 }).catch(() => {});
+
+// ── Rolle: Host (llama-server) oder Helper (ggml-rpc-server) ──────────────
+const $id = id => document.getElementById(id);
+async function postJSON(url, body) {
+  const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                              body: JSON.stringify(body || {})});
+  return r.json();
+}
+function setRole(r, force) {
+  if (!force) {
+    if (r === role) return;
+    const busy = role === 'helper' ? helperRunning
+      : (lastServerState === 'running' || lastServerState === 'starting');
+    if (busy) { addLog('Erst stoppen, dann die Rolle wechseln.'); $id('foldLog').open = true; return; }
+  }
+  role = r;
+  localStorage.setItem('role', r);
+  document.body.classList.toggle('role-helper', r === 'helper');
+  $id('roleHost').classList.toggle('on', r !== 'helper');
+  $id('roleHelper').classList.toggle('on', r === 'helper');
+  $id('roleHint').textContent = r === 'helper'
+    ? 'stellt die Vega einem anderen Rechner zur Verfügung'
+    : 'lädt ein Modell und startet llama-server';
+  if (r === 'helper') {
+    $id('btnStart').disabled = helperRunning;
+    $id('btnStop').disabled = !helperRunning;
+    if (!helperRunning) setStatus('stopped', 'Helper gestoppt');
+    pollHelper(); pollMetrics();
+  } else {
+    $id('btnStart').disabled = !(selectedModel || $id('routerMode').checked);
+    $id('btnStop').disabled = true;
+    setStatus('stopped', 'Server gestoppt');
+  }
+}
+function startAction() { return role === 'helper' ? startHelper() : startServer(); }
+function stopAction() { return role === 'helper' ? stopHelper() : stopServer(); }
+
+// Helper-Einstellungen merken
+['helperPort', 'helperBind', 'helperCache'].forEach(id => {
+  const el = $id(id), key = 'helper:' + id, saved = localStorage.getItem(key);
+  if (saved !== null) { if (el.type === 'checkbox') el.checked = saved === '1'; else el.value = saved; }
+  el.addEventListener('change', () => localStorage.setItem(key, el.type === 'checkbox' ? (el.checked ? '1' : '0') : el.value));
+});
+
+async function startHelper() {
+  $id('btnStart').disabled = true;
+  setStatus('starting', 'Starte Helper …');
+  try {
+    const d = await postJSON('/api/helper/start', {
+      build: $id('helperBuild').value, port: parseInt($id('helperPort').value) || 50052,
+      bind: $id('helperBind').value, cache: $id('helperCache').checked});
+    if (!d.ok) { setStatus('error', 'Fehler: ' + d.error); $id('btnStart').disabled = false; return; }
+    helperRunning = true;
+    $id('btnStop').disabled = false;
+    addLog('Helper gestartet → ' + d.address);
+    pollHelper();
+  } catch (e) { setStatus('error', 'Fehler: ' + e.message); $id('btnStart').disabled = false; }
+}
+async function stopHelper() {
+  try { await postJSON('/api/helper/stop', {}); } catch {}
+  helperRunning = false;
+  setStatus('stopped', 'Helper gestoppt');
+  $id('btnStart').disabled = false;
+  $id('btnStop').disabled = true;
+  pollHelper();
+}
+function copyHelperAddr() {
+  const t = $id('helperAddr').textContent;
+  if (navigator.clipboard) navigator.clipboard.writeText(t).then(() => addLog('Kopiert: ' + t)).catch(() => {});
+}
+const fmtRate = k => k == null ? '–' : (k >= 1024 ? (k / 1024).toFixed(1).replace('.', ',') + ' MB/s' : k + ' KB/s');
+const fmtGB = mb => (mb / 1024).toFixed(1).replace('.', ',') + ' GB';
+async function pollHelper() {
+  try {
+    const d = await (await fetch('/api/helper/status')).json();
+    if (role !== 'helper') return;
+    if (d.log_line) addLog(d.log_line);
+    const was = helperRunning;
+    helperRunning = !!d.running;
+    const port = d.port || parseInt($id('helperPort').value) || 50052;
+    if (d.running && d.port && document.activeElement !== $id('helperPort')) $id('helperPort').value = d.port;
+    $id('helperAddr').textContent = d.ip ? d.ip + ':' + port : 'keine Netzwerkadresse';
+    const notes = [];
+    if (!d.rpc_builds || !d.rpc_builds.length)
+      notes.push('Kein Build mit RPC-Server gefunden – llama.cpp mit -DGGML_RPC=ON bauen.');
+    if (d.wifi) notes.push('Verbindung über WLAN (' + d.iface + ') – mit Kabel überträgt RPC deutlich schneller.');
+    $id('helperNote').textContent = notes.join(' ');
+    $id('helperNote').className = 'helper-note' + (notes.length ? ' warn' : '');
+    const peers = d.peers || [];
+    if (helperRunning) {
+      setStatus('running', 'Helper läuft · ' + (d.ip || d.bind) + ':' + port + ' · ' +
+        (peers.length ? 'verbunden mit ' + peers.join(', ') : 'wartet auf Host'));
+      setSum('sumHelper', (peers.length ? peers.length + ' Host verbunden' : 'wartet auf Host') + ' · ' + d.device);
+      $id('sumHelper').className = 'sec-sum ok';
+    } else {
+      if (was) setStatus(d.exit_code ? 'error' : 'stopped',
+        d.exit_code ? 'Helper beendet (Code ' + d.exit_code + ') – siehe Log' : 'Helper gestoppt');
+      setSum('sumHelper', 'gestoppt');
+      $id('sumHelper').className = 'sec-sum';
+    }
+    $id('btnStart').disabled = helperRunning;
+    $id('btnStop').disabled = !helperRunning;
+    $id('mNet').textContent = d.net ? '↓ ' + fmtRate(d.net.rx_kbs) : '–';
+    $id('mNetSub').textContent = (d.net ? '↑ ' + fmtRate(d.net.tx_kbs) + ' · ' : '') +
+      (d.iface ? d.iface + (d.wifi ? ' · WLAN' : ' · Kabel') : '');
+    $id('mPeers').textContent = !helperRunning ? 'Helper gestoppt' : (peers.length ? peers.join(', ') : 'noch keiner verbunden');
+    $id('mPeersSub').textContent = helperRunning
+      ? [d.protocol ? 'RPC ' + d.protocol : '', d.build + (d.version ? ' ' + d.version : ''), d.cache ? 'Cache an' : 'Cache aus']
+          .filter(Boolean).join(' · ')
+      : ' ';
+  } catch {}
+}
+function _bar(id, frac, warnAt, hotAt) {
+  const el = $id(id);
+  const f = Math.max(0, Math.min(1, frac || 0));
+  el.style.width = (f * 100).toFixed(0) + '%';
+  el.className = f >= hotAt ? 'hot' : f >= warnAt ? 'warn' : '';
+}
+async function pollMetrics() {
+  try {
+    const d = await (await fetch('/api/sensors')).json();
+    if (role !== 'helper') return;
+    const g = d.gpu;
+    if (!g) { setSum('sumMetrics', 'keine AMD-GPU'); return; }
+    const has = x => x !== null && x !== undefined;
+    $id('mTemp').textContent = has(g.temp) ? g.temp + ' °C' : '–';
+    $id('mTempSub').textContent = 'Abschaltung bei 89 °C';
+    _bar('mTempBar', has(g.temp) ? g.temp / 90 : 0, 0.8, 0.92);
+    $id('mPower').textContent = has(g.power) ? Math.round(g.power) + ' W' : '–';
+    $id('mPowerSub').textContent = g.power_limit ? 'Limit ' + g.power_limit + ' W (VegaPPT)'
+      : (g.power_src === 'macos' ? 'macOS-Wert, ungenau · kein Limit' : ' ');
+    _bar('mPowerBar', g.power_limit && has(g.power) ? g.power / g.power_limit : 0, 0.9, 1.0);
+    $id('mUtil').textContent = has(g.util) ? g.util + ' %' : '–';
+    $id('mUtilSub').textContent = has(d.cpu_load) ? 'CPU ' + d.cpu_load + ' %' : ' ';
+    _bar('mUtilBar', has(g.util) ? g.util / 100 : 0, 2, 2);
+    $id('mVram').textContent = has(g.vram_used) ? fmtGB(g.vram_used) : '–';
+    $id('mVramSub').textContent = g.vram_total ? 'von ' + fmtGB(g.vram_total) : ' ';
+    _bar('mVramBar', g.vram_total && has(g.vram_used) ? g.vram_used / g.vram_total : 0, 0.85, 0.97);
+    $id('mFan').textContent = has(g.fan) ? g.fan + ' U/min' : '–';
+    $id('mFanSub').textContent = has(g.fan_pct) ? g.fan_pct + ' %' : ' ';
+    setSum('sumMetrics', [has(g.temp) ? g.temp + ' °C' : '', has(g.power) ? Math.round(g.power) + ' W' : '',
+                          has(g.util) ? 'GPU ' + g.util + ' %' : ''].filter(Boolean).join(' · ') || '–');
+  } catch {}
+}
+setInterval(() => { if (role === 'helper') { pollHelper(); pollMetrics(); } }, 2000);
+
+// ── RPC-Verbund (Host) ──────────────────────────────────────
+function renderRpcWarn() {
+  const list = $id('rpcList');
+  const old = list.querySelector('.rpc-warn');
+  if (old) old.remove();
+  const b = buildsMeta.find(x => x.name === $id('buildSel').value);
+  if (rpcList().length && b && !b.rpc) {
+    const rb = buildsMeta.find(x => x.rpc);
+    const w = document.createElement('div');
+    w.className = 'rpc-warn';
+    w.textContent = '⚠ Der gewählte Build „' + b.name + '“ kann kein RPC' +
+      (rb ? ' – unter Basis „' + rb.name + '“ wählen.' : ' – llama.cpp mit -DGGML_RPC=ON bauen.');
+    list.prepend(w);
+  }
+}
+function renderRpc() {
+  const list = $id('rpcList');
+  list.innerHTML = '';
+  rpcList().forEach(a => {
+    const x = rpcState[a];
+    const row = document.createElement('div');
+    row.className = 'rpc-item' + (x ? (x.ok ? ' ok' : ' bad') : '');
+    const name = document.createElement('span');
+    name.textContent = a;
+    const st = document.createElement('span');
+    st.className = 'rpc-state';
+    st.textContent = !x ? 'nicht geprüft' : x.ok ? '✓ ' + fmtGB(x.free_mb) + ' frei von ' + fmtGB(x.total_mb) : '✕ ' + x.error;
+    row.append(name, st);
+    list.appendChild(row);
+  });
+  renderRpcWarn();
+  updateFoldUI();
+}
+async function checkRpc() {
+  const servers = rpcList();
+  if (!servers.length) { $id('rpcList').innerHTML = '<span class="muted">Keine Helper eingetragen.</span>'; return; }
+  $id('rpcList').innerHTML = '<span class="muted">Prüfe ' + servers.length + ' Helper …</span>';
+  try {
+    const d = await postJSON('/api/rpc/check', {servers, build: $id('buildSel').value});
+    if (!d.ok) { $id('rpcList').innerHTML = ''; addLog('RPC: ' + d.error); return; }
+    d.servers.forEach(x => { rpcState[x.addr] = x; });
+  } catch (e) { addLog('RPC-Prüfung fehlgeschlagen: ' + e.message); }
+  renderRpc();
+}
+(() => {
+  const ds = $id('rpcDist');
+  ds.value = localStorage.getItem('rpcDist') || 'vega';
+  ds.addEventListener('change', () => { localStorage.setItem('rpcDist', ds.value); updatePreview(); scheduleFitCheck(0); });
+})();
+(() => {
+  const el = $id('rpcServers');
+  el.value = localStorage.getItem('rpcServers') || '';
+  let t = null;
+  el.addEventListener('input', () => {
+    localStorage.setItem('rpcServers', el.value);
+    updatePreview();
+    renderRpc();
+    clearTimeout(t);
+    t = setTimeout(() => scheduleFitCheck(0), 900);
+  });
+  renderRpc();
+})();
+setRole(role, true);
 
 function showAbout() { document.getElementById('aboutOverlay').classList.add('show'); }
 function hideAbout() { document.getElementById('aboutOverlay').classList.remove('show'); }
@@ -3088,8 +3708,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             foreign = None if running else foreign_llama_server(SERVER_PORT)
             if foreign:
                 running, model = True, (foreign["model"] or "llama-server") + " (extern)"
+            loading = False
+            if running:
+                try:
+                    urllib.request.urlopen(f"http://127.0.0.1:{SERVER_PORT}/health", timeout=0.5)
+                except urllib.error.HTTPError as e:
+                    loading = e.code == 503
+                except Exception:
+                    pass
             self.send_json({
                 "running": running,
+                "loading": loading,
                 "port": SERVER_PORT,
                 "model": model,
                 "external": bool(foreign),
@@ -3114,7 +3743,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_json(voices)
 
         elif path == "/api/builds":
-            self.send_json([{"name": b["name"], "version": b["version"]} for b in BUILDS])
+            self.send_json([{"name": b["name"], "version": b["version"], "rpc": b.get("rpc", False)}
+                            for b in BUILDS])
+
+        elif path == "/api/helper/status":
+            running = helper_process is not None and helper_process.poll() is None
+            iface, ip = lan_address()
+            lines = []
+            while log_pending and len(lines) < 50:
+                lines.append(log_pending.popleft())
+            info = dict(_helper_info) if running else {}
+            proto = ""
+            for line in log_buffer:
+                m = re.search(r"Starting RPC server (v[\d.]+)", line)
+                if m:
+                    proto = m.group(1)
+            self.send_json({
+                "running": running, **info, "protocol": proto if running else "",
+                "peers": helper_peers(helper_process.pid) if running else [],
+                "iface": iface, "ip": ip, "wifi": bool(iface and _is_wifi(iface)),
+                "net": net_rate(iface),
+                "exit_code": helper_process.returncode if helper_process is not None and not running else None,
+                "log_line": "\n".join(lines),
+                "rpc_builds": [b["name"] for b in BUILDS if rpc_server_binary(b)],
+            })
 
         elif path == "/api/logs":
             self.send_json({"lines": list(log_buffer)})
@@ -3127,14 +3779,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
 
     def do_POST(self):
-        global server_process, SERVER_PORT, models_dirs, _current_model
+        global server_process, SERVER_PORT, models_dirs, _current_model, helper_process, _helper_info
 
         if self.path.startswith("/api/"):
             if not _is_origin_allowed(self):
                 self.send_json({"ok": False, "error": "Fremde Origin blockiert"}, 403)
                 return
             ctype = self.headers.get("Content-Type", "")
-            if "application/json" not in ctype and self.path in ("/api/start", "/api/stop", "/api/dirs/add", "/api/dirs/remove"):
+            if "application/json" not in ctype and self.path in ("/api/start", "/api/stop", "/api/dirs/add", "/api/dirs/remove",
+                                                                 "/api/helper/start", "/api/helper/stop"):
                 self.send_json({"ok": False, "error": "Content-Type application/json erforderlich"}, 403)
                 return
 
@@ -3148,8 +3801,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/api/start":
             build = _build_for(body.get("build", ""))
             server_bin = build["server"]
+            rpc_servers = rpc_addresses(body.get("rpc_servers", []))
+            if rpc_servers:
+                if not build.get("rpc"):
+                    self.send_json({"ok": False, "error": "Build „" + build["name"] + "“ kann kein RPC – "
+                                    "unter Basis einen RPC-Build wählen"})
+                    return
+                bad = [r for r in rpc_check(rpc_servers, build) if not r["ok"]]
+                if bad:
+                    self.send_json({"ok": False, "error": "; ".join(r["addr"] + ": " + r["error"] for r in bad)})
+                    return
             with proc_lock:
                 _stop_process(server_process)
+                _stop_process(helper_process)
             SERVER_PORT = body.get("port", 8080)
             # llama-server, den ein früherer (hart beendeter) Launcher hinterlassen hat, belegt sonst den Port
             foreign = foreign_llama_server(SERVER_PORT)
@@ -3181,8 +3845,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # ist laut Messung in jeder Kombination langsamer als die CPU und kann kein Flash Attention).
             amd_dev = amd_vulkan_device(max_age=0) if has_amd_gpu(max_age=0) else None
             gpu_available = amd_dev is not None
-            ngl = body.get("ngl", 99) if gpu_available else 0
-            device_flag = ["--device", amd_dev] if gpu_available else ["--device", "none"]
+            # Geräte: Vega plus je Helper ein RPC-Gerät (RPC0, RPC1 … in der Reihenfolge von --rpc)
+            devices = ([amd_dev] if gpu_available else []) + [f"RPC{i}" for i in range(len(rpc_servers))]
+            ngl = body.get("ngl", 99) if devices else 0
+            # --rpc muss vor --device stehen: erst damit kennt llama-server die Geräte RPC0, RPC1 …
+            device_flag = (["--rpc", ",".join(rpc_servers)] if rpc_servers else []) + \
+                ["--device", ",".join(devices) if devices else "none"]
             threads = body.get("threads", CPU_LOGICAL)
             threads_batch = body.get("threads_batch", CPU_PHYSICAL)
             batch_size = body.get("batch_size", 512)
@@ -3336,8 +4004,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
             _bv = re.match(r"b(\d+)", build["version"] or "")
             if (arch or "").startswith("inkling") and _bv and int(_bv.group(1)) < 12849:
                 _note("⚠ Inkling braucht einen neueren Build (≥ b12849) – unter 'llama.cpp Build' wählen.")
+            if (_bv and int(_bv.group(1)) < 12000 and model_path and not body.get("cpu_moe")
+                    and model_info(model_path).get("experts")):
+                _note("⚠ Alter Build + MoE-Modell: ohne CPU-MoE (~10) kann die Generierung hier extrem langsam "
+                      "sein (gemessen: Gemma-4-26B 0,14 statt 10 t/s). Neuer Build oder CPU-MoE einschalten.")
             _note("GPU: " + ("AMD erkannt → --device " + amd_dev if gpu_available
                                           else "keine AMD-eGPU → CPU-Modus (--device none, -ngl 0)"))
+            if rpc_servers:
+                _note("RPC: " + str(len(rpc_servers)) + " Helper → " + ", ".join(rpc_servers)
+                      + " (Geräte " + ",".join(devices) + ")")
+                if body.get("rpc_dist") != "mem" and gpu_available and not router_mode:
+                    fb = fit_params_binary(build)
+                    try:
+                        _n = max(0, int(body.get("n_cpu_moe", 0))) if body.get("cpu_moe") else 0
+                    except (TypeError, ValueError):
+                        _n = 0
+                    split = vega_first_split(fb, {
+                        "model": body["model"], "ctx": body.get("ctx_size", 4096), "cache_k": cache_type_k,
+                        "cache_v": cache_type_v, "flash_attn": flash_attn, "batch": batch_size,
+                        "ubatch": ubatch_size, "ngl": ngl, "n_cpu_moe": _n, "rpc": rpc_servers}, amd_dev) if fb else None
+                    if split:
+                        cmd += ["--tensor-split", ",".join(str(x) for x in split)]
+                        _note("Verteilung „Vega zuerst“: " + " · ".join(
+                            f"{d} {x:g} %" for d, x in zip(devices, split)))
+                    else:
+                        _note("Verteilung: llama.cpp nach freiem Speicher (Vega-zuerst-Berechnung nicht möglich)")
+            if model_path and is_network_path(model_path):
+                _note("⚠ Das Modell liegt auf einem Netzlaufwerk – das Laden kann mehrere Minuten dauern. "
+                      "Solange antwortet llama-server mit 503 „Loading model“.")
             if fa_fixed_v:
                 _note("Flash Attention aus → Cache V auf f16 gesetzt "
                                    "(quantisierter V-Cache geht nur mit Flash Attention).")
@@ -3372,6 +4066,69 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             self.send_json({"ok": True})
 
+        elif self.path == "/api/helper/start":
+            build = _build_for(body.get("build", ""))
+            binary = rpc_server_binary(build)
+            if not binary:
+                self.send_json({"ok": False, "error": "Build „" + build["name"] + "“ hat keinen RPC-Server "
+                                "(ggml-rpc-server) – einen RPC-Build wählen"})
+                return
+            try:
+                port = int(body.get("port", RPC_DEFAULT_PORT))
+            except (TypeError, ValueError):
+                port = RPC_DEFAULT_PORT
+            iface, ip = lan_address()
+            bind = "0.0.0.0" if body.get("bind") == "all" or not ip else ip
+            amd_dev = amd_vulkan_device(max_age=0) if has_amd_gpu(max_age=0) else None
+            device = amd_dev or "CPU"
+            cmd = [binary, "-d", device, "-H", bind, "-p", str(port), "-t", str(CPU_PHYSICAL)]
+            if body.get("cache", True):
+                cmd += ["-c"]
+            with proc_lock:
+                # Host-Betrieb beenden: Vega gleichzeitig als Host und Helper teilt sich den VRAM
+                _stop_process(server_process)
+                _stop_process(helper_process)
+                foreign = foreign_llama_server(SERVER_PORT)
+                if foreign:
+                    stop_foreign(foreign["pid"])
+                log_pending.clear()
+                log_buffer.clear()
+                _note("Helper: " + build["name"] + (" (" + build["version"] + ")" if build["version"] else ""))
+                _note("Gerät: " + (device + " (Vega)" if amd_dev else "CPU – keine AMD-eGPU erkannt"))
+                if bind == "0.0.0.0":
+                    _note("⚠ Offen für alle Netzwerke (0.0.0.0) – RPC hat keine Anmeldung, nur im eigenen LAN nutzen.")
+                if amd_dev and not (vegappt_status(with_power=False) or {}).get("limit"):
+                    _note("⚠ Kein Power-Limit aktiv – als Helper rechnet die Vega dauerhaft. VegaPPT installieren: "
+                          "https://github.com/bagueDev/Vega-Power-Limit-macOS-Intel")
+                if iface and _is_wifi(iface):
+                    _note("Hinweis: Verbindung über WLAN (" + iface + ") – ein Kabel macht RPC deutlich schneller.")
+                try:
+                    helper_process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                except OSError as e:
+                    self.send_json({"ok": False, "error": str(e)}, 500)
+                    return
+            _helper_info = {"build": build["name"], "version": build["version"], "port": port, "bind": bind,
+                            "device": device, "cache": bool(body.get("cache", True)), "started": time.time()}
+            threading.Thread(target=_drain_stderr, args=(helper_process,), daemon=True).start()
+            self.send_json({"ok": True, "address": (ip or bind) + ":" + str(port)})
+
+        elif self.path == "/api/helper/stop":
+            with proc_lock:
+                _stop_process(helper_process)
+            _note("Helper gestoppt.")
+            self.send_json({"ok": True})
+
+        elif self.path == "/api/rpc/check":
+            servers = rpc_addresses(body.get("servers", []))
+            build = _build_for(body.get("build", ""))
+            if not build.get("rpc"):
+                rpc_builds = [b for b in BUILDS if b.get("rpc")]
+                if not rpc_builds:
+                    self.send_json({"ok": False, "error": "Kein Build mit RPC gefunden"})
+                    return
+                build = rpc_builds[-1]
+            self.send_json({"ok": True, "build": build["name"], "servers": rpc_check(servers, build)})
+
         elif self.path == "/api/model-info":
             path = body.get("path", "")
             if not path.endswith(".gguf") or not os.path.isfile(path):
@@ -3396,6 +4153,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             spec = SPEC_ALIASES.get(body.get("spec_type", "none"), body.get("spec_type", "none"))
             try:
                 params = {
+                    "rpc": rpc_addresses(body.get("rpc_servers", [])),
+                    "dist": "mem" if body.get("rpc_dist") == "mem" else "vega",
                     "build": _build_for(body.get("build", "")), "model": model_path,
                     "ctx": int(body.get("ctx_size", 4096)), "cache_k": ck, "cache_v": cv,
                     "flash_attn": fa, "batch": int(body.get("batch_size", 512)),
@@ -3406,6 +4165,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 self.send_json({"available": False, "reason": "Ungültige Werte"})
                 return
+            if params["rpc"]:
+                if not params["build"].get("rpc"):
+                    self.send_json({"available": True, "status": "unknown",
+                                    "error": "Der gewählte Build kann kein RPC – einen RPC-Build wählen"})
+                    return
+                bad = [r for r in rpc_check(params["rpc"], params["build"]) if not r["ok"]]
+                if bad:
+                    self.send_json({"available": True, "status": "unknown",
+                                    "error": "; ".join(r["addr"] + ": " + r["error"] for r in bad)})
+                    return
             res = fit_check(params)
             res["moe"] = bool(model_info(model_path).get("experts"))
             self.send_json(res)
@@ -3511,6 +4280,7 @@ def main():
     except KeyboardInterrupt:
         print("\nBeende...")
         _stop_process(server_process)
+        _stop_process(helper_process)
         httpd.server_close()
 
 

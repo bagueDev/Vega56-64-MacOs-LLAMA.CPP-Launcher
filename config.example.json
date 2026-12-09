@@ -1,7 +1,8 @@
 {
   "llama_builds": {
     "Stabil": "~/llama.cpp/build/bin/llama-server",
-    "Neu (llama.cpp-new)": "~/llama.cpp-new/build/bin/llama-server"
+    "Neu (llama.cpp-new)": "~/llama.cpp-new/build/bin/llama-server",
+    "RPC (b13043)": "~/llama.cpp-rpc/build/bin/llama-server"
   },
   "models_dir": ["~/AI_Models", "/Volumes/DeineSSD/AI_Models"],
   "server_host": "127.0.0.1",

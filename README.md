@@ -10,7 +10,7 @@
 ![AMD Vega](https://img.shields.io/badge/AMD-RX_Vega_56/64-purple?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.10+-blue?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
-![v2.3.1](https://img.shields.io/badge/Version-2.3.1-green?style=flat-square)
+![v2.4.0](https://img.shields.io/badge/Version-2.4.0-green?style=flat-square)
 
 **Web-basierter Launcher für llama.cpp mit eGPU Support**
 
@@ -95,6 +95,7 @@ Gemessen am 30.11.2026 auf einem Mac mini 2018 mit ASUS ROG Strix Vega 56 im Raz
 | 💾 **Chat Export** | Exportiere deine Chats als Markdown |
 | 🔧 **MCP Support** | Model Context Protocol via `--webui-mcp-proxy` |
 | 🛠️ **Tool Use** | Jinja-Templates für Function Calling |
+| 🔗 **RPC-Verbund** | Als Host weitere Rechner einbinden oder als Helper die Vega anderen zur Verfügung stellen, mit GPU-Metriken |
 
 ---
 
@@ -335,6 +336,36 @@ Neben dem Chat zeigt der Launcher live, was das Modell und die Hardware gerade t
 - **Token-Monitor:** Tokens/s, Prompt- und Antwort-Tokens, Antwortzeit und Kontext-Auslastung – aktualisiert sich schon während des Streamings
 - **Sensoren:** GPU-Temperatur, VRAM (belegt / gesamt), Lüfter, CPU- und GPU-Last, freier RAM und RAM des Modells
 - **Power:** echte Leistung / aktives Limit von der Karte (hier `3 / 135 W` im Leerlauf), wenn [VegaPPT](https://github.com/bagueDev/Vega-Power-Limit-macOS-Intel) installiert ist
+
+---
+
+### 🔗 RPC: mehrere Rechner als ein Verbund
+
+llama.cpp kann ein Modell über das Netzwerk auf mehrere Rechner verteilen (RPC). Der Launcher kennt dafür zwei Rollen, umschaltbar ganz oben:
+
+- **Host:** lädt das Modell und startet `llama-server`. Unter **RPC-Verbund** trägst du die Helper als `host:port` ein; „Helper prüfen“ zeigt, ob sie erreichbar sind und wie viel Speicher sie haben. Die Speicher-Prognose rechnet die Helper mit ein.
+- **Helper:** stellt die Vega über `ggml-rpc-server` einem anderen Rechner zur Verfügung. Statt Modell und Chat zeigt der Launcher dann die **GPU-Metriken** (Temperatur, Watt mit Limit, GPU-Last, VRAM, Lüfter, Netzwerk) und welcher Host gerade verbunden ist.
+
+**Voraussetzungen:**
+- Ein llama.cpp-Build mit RPC, auf **allen Rechnern dieselbe Version** (das RPC-Protokoll ändert sich zwischen Versionen). Auf Intel-Macs RDMA abschalten, die Bibliothek dafür gibt es nur für Apple Silicon:
+  ```bash
+  cmake -S . -B build -DGGML_VULKAN=ON -DGGML_BLAS=ON -DGGML_METAL=OFF -DGGML_RPC=ON -DGGML_RPC_RDMA=OFF -DBUILD_SHARED_LIBS=ON
+  cmake --build build --config Release -j --target llama-server llama-fit-params ggml-rpc-server
+  ```
+  Den Build in `config.json` unter `llama_builds` eintragen, er erscheint dann mit „RPC“ in der Build-Auswahl.
+- RPC hat **keine Anmeldung**. Den Helper nur im eigenen LAN betreiben (Standard: an die LAN-Adresse gebunden).
+- Möglichst **Kabel statt WLAN** – pro Token gehen Zwischenergebnisse über das Netz.
+
+**Gemessen** (Gemma-4-26B-A4B IQ2_M, 9,3 GB, b13043, Mac mini mit Vega 56 per WLAN + MacBook Air M4 16 GB als Helper):
+
+| Geräte | Prompt (pp512) | Generierung (tg64) |
+|---|---|---|
+| Vega allein | 62 t/s | 0,14 t/s ⚠️ |
+| Vega + M4 über RPC | **268 t/s** | **9,8 t/s** |
+
+Mit dem Helper liegt das ganze Modell im GPU-Speicher. Ohne ihn läuft es in b13043 über den Arbeitsspeicher und bricht bei der Generierung ein (b12849 schafft dasselbe Modell auf der Vega allein mit ~10 t/s).
+
+**RPC lohnt sich nur für Modelle, die nicht in den VRAM passen.** Nemotron E4B (4,7 GB) passt komplett auf die Vega und generiert dort ~26 t/s. Über WLAN auf Vega + M4 verteilt waren es nur 8,6 t/s.
 
 ---
 ### 🔗 API Integration

@@ -1,5 +1,25 @@
 # Changelog
 
+## [2.4.0] - 09 Dec 2026
+
+### Neu
+- **Rolle Host oder Helper:** Ein Schalter oben im Launcher. **Host** lädt ein Modell wie bisher. **Helper** stellt die Vega über `ggml-rpc-server` einem anderen Rechner zur Verfügung (z. B. einem Hauptrechner mit RTX-Karte): Build, Port, Erreichbarkeit (nur LAN-Adresse oder alle Netzwerke) und Cache einstellbar, die Adresse für den Host steht zum Kopieren oben. Modell-, Basis-, Sampling- und Chat-Bereiche sind im Helper-Modus ausgeblendet
+- **GPU-Metriken im Helper-Modus:** Temperatur, Leistung mit Limit, GPU-Last, VRAM, Lüfter und Netzwerk-Durchsatz, dazu der verbundene Host und die RPC-Version – ohne geladenes Modell gibt es keinen Chat mit Token-Werten
+- **RPC-Verbund (Host):** Helper als `host:port` eintragen, „Helper prüfen“ zeigt Erreichbarkeit und freien Speicher. Der Start setzt `--rpc` und `--device Vulkan0,RPC0,…`, die Speicher-Prognose rechnet die Helper mit ein. Warnung, wenn der gewählte Build kein RPC kann oder ein Helper nicht erreichbar ist
+- **Verteilung „Vega zuerst“** (Standard im RPC-Verbund): Die Vega wird bis auf 1 GB Reserve gefüllt, nur der Rest geht an die Helper (`--tensor-split` wird beim Start berechnet). llama.cpp selbst verteilt nach freiem Speicher – ein M4 mit 12 GB bekam so mehr Schichten als die Vega, obwohl sie die rund dreifache Speicherbandbreite hat. Die Speicher-Prognose zeigt die Belegung pro Gerät
+- **„Lädt Modell …“** in der Statuszeile, solange llama-server das Modell lädt (vorher stand dort schon „Läuft“, Anfragen bekamen aber 503). Hinweis im Log, wenn das Modell auf einem Netzlaufwerk liegt
+
+### Geändert (nach dem Benchmark vom 01.12.2026)
+- **CPU-MoE standardmäßig aus:** Im neuen Build ist `--n-cpu-moe 0` überall am schnellsten, jede Schicht mit Experten auf der CPU kostet 25–60 %. Ist es eingeschaltet, ist der Startwert 10 (im alten Build b11429 der beste Wert)
+- **Neuester Build vorausgewählt,** solange keiner gespeichert ist (Prompt-Verarbeitung 3,8- bis 17,5-mal schneller als b11429)
+- **Speicher-Prognose:** Mehr als der VRAM ist jetzt „⚠ Knapp“ statt „✕ Passt nicht“ – der Rest läuft über den Arbeitsspeicher weiter (Gemma-4-26B mit 9,3 GB auf 8 GB: ~10 t/s)
+- Hinweis im Log bei altem Build + MoE-Modell ohne CPU-MoE (dort gemessen: 0,14 t/s)
+
+### Behoben
+- Speicher-Prognose fiel bei manchen Modellen (z. B. LFM2.5) aus: llama-fit-params gibt dort Zeichen aus, die kein gültiges UTF-8 sind
+
+---
+
 ## [2.3.1] - 01 Dec 2026
 
 ### Geändert
