@@ -10,7 +10,7 @@
 ![AMD Vega](https://img.shields.io/badge/AMD-RX_Vega_56/64-purple?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.10+-blue?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
-![v2.4.0](https://img.shields.io/badge/Version-2.4.0-green?style=flat-square)
+![v2.4.1](https://img.shields.io/badge/Version-2.4.1-green?style=flat-square)
 
 **Web-basierter Launcher für llama.cpp mit eGPU Support**
 
@@ -468,6 +468,11 @@ Und das Beste: **Es ist alles lokal und privat.** Kein Code verlässt deine Masc
 
 ### ❌ VRAM-Anzeige zeigt nur ~4 GB
 → Behoben in 2.0: Die Gesamtgröße kommt jetzt aus `VRAM,totalMB` (8176 MiB bei der Vega 56)
+
+### ❌ Qwen4 & Co.: Absturz mit `top_k_mask` / `ErrorInitializationFailed`
+→ Neue Modelle (z. B. Qwen4-35B-A3B) laden durch und stürzen beim ersten Lauf ab: `compute pipeline creation failed for top_k_mask_f32`
+→ Ursache: ein llama.cpp-Shader, den Apples Metal-Compiler für AMD-GPUs nicht übersetzen kann
+→ Lösung: kleiner Patch für llama.cpp, siehe [`patches/`](patches/README.md)
 
 ---
 ---

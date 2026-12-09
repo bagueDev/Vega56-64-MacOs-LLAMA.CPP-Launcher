@@ -1,0 +1,16 @@
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/top_k_mask.comp b/ggml/src/ggml-vulkan/vulkan-shaders/top_k_mask.comp
+index 0e2c5b160..6dce1e0f5 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/top_k_mask.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/top_k_mask.comp
+@@ -39,8 +39,9 @@ layout(binding = 1, std430) readonly buffer K { int data_k[]; };
+ layout(binding = 2, std430) readonly buffer S { uint data_s[]; };
+ layout(binding = 3, std430) readonly buffer B { int data_b[]; };
+ layout(binding = 4, std430) readonly buffer E { int data_e[]; };
+-// coherent: the fill and the copy of a cell can come from different invocations
+-layout(binding = 5, std430) coherent writeonly buffer D { MASK_TYPE data_d[]; };
++// the fill and the copy of a cell can come from different invocations; the controlBarrier below orders
++// them. No "coherent": MoltenVK turns it into Metal "coherent(device)", which crashes the AMD Metal compiler.
++layout(binding = 5, std430) writeonly buffer D { MASK_TYPE data_d[]; };
+ 
+ void keep(const int c, const uint m_row, const uint d_row) {
+     if (c >= 0 && uint(c) < n_kv) {

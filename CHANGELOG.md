@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.4.1] - 09 Dec 2026
+
+### Neu
+- **Ordner `patches/` mit einem llama.cpp-Patch für AMD-GPUs unter macOS:** Neue Modelle wie Qwen4-35B-A3B luden durch und stürzten danach mit `compute pipeline creation failed for top_k_mask_f32` ab. Ursache ist der Zusatz `coherent` im Vulkan-Shader `top_k_mask.comp`: MoltenVK macht daraus Metal `coherent device`, und daran scheitert Apples Metal-Compiler für AMD-GPUs. Der Patch entfernt ihn; Anleitung zum Einspielen und Prüfen in [`patches/README.md`](patches/README.md). Getestet auf der Vega 56: 38/38 Tests OK, Qwen4 läuft mit ~10 t/s
+- Troubleshooting-Eintrag im README dazu
+
+---
+
 ## [2.4.0] - 09 Dec 2026
 
 ### Neu
